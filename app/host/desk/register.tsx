@@ -22,7 +22,8 @@ const blank = (): Draft => ({ firstName: '', lastName: '', nationality: '', idTy
  * Hostels: staff register a stay's guests at the desk — the same record the
  * guests' own online check-in fills (police register, check-in PDF). One
  * card per guest with a photo of their passport or ID card, taken with the
- * phone's camera. Registering marks the stay arrived. A group can be done
+ * phone's camera or picked from the phone (a scan, a photo sent on
+ * WhatsApp). Registering marks the stay arrived. A group can be done
  * bit by bit: each send adds to the guests already registered.
  */
 export default function RegisterGuestsScreen() {
@@ -47,13 +48,21 @@ export default function RegisterGuestsScreen() {
 
   const change = (i: number, patch: Partial<Draft>) => setGuests((list) => list.map((g, j) => (j === i ? { ...g, ...patch } : g)));
 
-  async function takePhoto(i: number) {
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) {
-      setError(s.cameraDenied);
-      return;
+  /** The ID photo, from the camera or from the phone's photos. */
+  async function takePhoto(i: number, from: 'camera' | 'library' = 'camera') {
+    setError(null);
+    let result: ImagePicker.ImagePickerResult;
+    if (from === 'camera') {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        setError(s.cameraDenied);
+        return;
+      }
+      result = await ImagePicker.launchCameraAsync({ quality: 0.6 });
+    } else {
+      // The system photo picker: no permission needed on recent Android and iOS.
+      result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.6 });
     }
-    const result = await ImagePicker.launchCameraAsync({ quality: 0.6 });
     if (result.canceled || !result.assets?.[0]) return;
     const a = result.assets[0];
     change(i, { photo: { uri: a.uri, name: a.fileName || `id-${i + 1}.jpg`, type: a.mimeType || 'image/jpeg' } });
@@ -132,16 +141,31 @@ export default function RegisterGuestsScreen() {
             {g.photo ? (
               <View style={styles.photoRow}>
                 <Image source={{ uri: g.photo.uri }} style={styles.thumb} accessibilityIgnoresInvertColors />
-                <Pressable onPress={() => takePhoto(i)} style={styles.retake} accessibilityRole="button" hitSlop={6}>
-                  <Ionicons name="camera-reverse-outline" size={16} color={colors.green700} />
-                  <Text style={styles.retakeText}>{s.retake}</Text>
-                </Pressable>
+                <View style={{ gap: 2 }}>
+                  <Pressable onPress={() => takePhoto(i, 'camera')} style={styles.retake} accessibilityRole="button" hitSlop={6}>
+                    <Ionicons name="camera-reverse-outline" size={16} color={colors.green700} />
+                    <Text style={styles.retakeText}>{s.retake}</Text>
+                  </Pressable>
+                  <Pressable onPress={() => takePhoto(i, 'library')} style={styles.retake} accessibilityRole="button" hitSlop={6}>
+                    <Ionicons name="images-outline" size={16} color={colors.green700} />
+                    <Text style={styles.retakeText}>{s.otherPhoto}</Text>
+                  </Pressable>
+                </View>
               </View>
             ) : (
-              <Pressable onPress={() => takePhoto(i)} style={styles.photoButton} accessibilityRole="button">
-                <Ionicons name="camera-outline" size={22} color={colors.green700} />
-                <Text style={styles.photoText}>{s.idPhoto}</Text>
-              </Pressable>
+              <>
+                <Text style={styles.photoLabel}>{s.idPhoto}</Text>
+                <View style={styles.row}>
+                  <Pressable onPress={() => takePhoto(i, 'camera')} style={[styles.photoButton, { flex: 1 }]} accessibilityRole="button">
+                    <Ionicons name="camera-outline" size={20} color={colors.green700} />
+                    <Text style={styles.photoText}>{s.fromCamera}</Text>
+                  </Pressable>
+                  <Pressable onPress={() => takePhoto(i, 'library')} style={[styles.photoButton, { flex: 1 }]} accessibilityRole="button">
+                    <Ionicons name="images-outline" size={20} color={colors.green700} />
+                    <Text style={styles.photoText}>{s.fromPhone}</Text>
+                  </Pressable>
+                </View>
+              </>
             )}
           </View>
         ))}
@@ -186,7 +210,8 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     borderRadius: radius.sm,
   },
-  photoText: { fontSize: 15, fontWeight: '600', color: colors.green700 },
+  photoText: { fontSize: 14, fontWeight: '600', color: colors.green700 },
+  photoLabel: { fontSize: 13, lineHeight: 18, fontWeight: '500', color: colors.ink, marginBottom: spacing.sm },
   photoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   thumb: { width: 96, height: 64, borderRadius: radius.sm, backgroundColor: colors.surface2 },
   retake: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44 },

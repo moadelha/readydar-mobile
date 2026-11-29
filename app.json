@@ -60,8 +60,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "ReadyDar lets you choose photos of your property, its door, and photos to send to guests.",
-          "cameraPermission": "ReadyDar uses your camera to take cleaning-report photos, photos of your property and its door, and photos you send to guests.",
+          "photosPermission": "ReadyDar lets you choose photos of your property, its door, guests' ID documents at check-in, and photos to send to guests.",
+          "cameraPermission": "ReadyDar uses your camera to take cleaning-report photos, photos of your property and its door, guests' ID documents at check-in, and photos you send to guests.",
           "microphonePermission": false
         }
       ],
