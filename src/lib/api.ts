@@ -873,6 +873,39 @@ export interface HousekeepingUnit {
 
 export type StayRef = { reservationId: string } | { checkInId: string };
 
+/** GET /room-units/grid — every room / bed and which stay sleeps in it, night by night. */
+export interface RoomGrid {
+  units: { id: string; propertyId: string; roomTypeId: string; name: string; sortOrder: number; hkStatus: HousekeepingStatus; outOfOrderUntil: string | null }[];
+  /** startDate..endDate (end = the morning they leave), per room / bed. */
+  assignments: { id: string; reservationId: string; roomUnitId: string; startDate: string; endDate: string }[];
+}
+
+/** GET /room-units/move-quote — moving to another room type: both prices for the moved nights. */
+export type MoveQuote =
+  | { typeChange: false }
+  | { typeChange: true; from: string; fromTypeName: string; toTypeName: string; backToBooked: boolean; nights: number; bookedPerNight: number; newPerNight: number; difference: number; currency: string };
+
+/** One night's price and restrictions (GET /properties/:id/rates). */
+export interface RateDay {
+  date: string;
+  /** Rooms / beds still free that night. */
+  available: number;
+  rate: number | null;
+  minStay: number;
+  maxStay: number | null;
+  closedToArrival: boolean;
+  closedToDeparture: boolean;
+  stopSell: boolean;
+  overridden: boolean;
+}
+export interface RatesCalendar {
+  currency: string;
+  nightlyRate: number | null;
+  roomTypeId?: string;
+  units?: number;
+  days: RateDay[];
+}
+
 // ---------------------------------------------------------------- hostels: desk, cash, activities
 
 /** POST /front-desk/walk-in (arrives today) and /front-desk/group (a later day). */
@@ -1396,6 +1429,22 @@ export const api = {
         `/front-desk/balance?${'reservationId' in ref ? `reservationId=${encodeURIComponent(ref.reservationId)}` : `checkInId=${encodeURIComponent(ref.checkInId)}`}`,
         { token },
       ),
+  },
+  /** Hostels: rooms and beds, and moving a stay to another one. */
+  roomUnits: {
+    grid: (from: string, to: string, token: string) => request<RoomGrid>(`/room-units/grid?from=${from}&to=${to}`, { token }),
+    /** fromDate: the first night moved (the server's default is the stay's first night, even for a guest already here). */
+    quote: (reservationId: string, toUnitId: string, fromDate: string, token: string) =>
+      request<MoveQuote>(`/room-units/move-quote?reservationId=${encodeURIComponent(reservationId)}&toUnitId=${toUnitId}&fromDate=${fromDate}`, { token }),
+    move: (body: { reservationId: string; toUnitId: string; fromDate?: string; change?: 'charge' | 'free' }, token: string) =>
+      request<unknown>('/room-units/move', { method: 'POST', body, token }),
+  },
+  /** Prices and availability per night; changes are saved together and sent to the channels in one batch. */
+  rates: {
+    get: (propertyId: string, from: string, days: number, token: string, roomTypeId?: string) =>
+      request<RatesCalendar>(`/properties/${propertyId}/rates?from=${from}&days=${days}${roomTypeId ? `&roomTypeId=${roomTypeId}` : ''}`, { token }),
+    apply: (propertyId: string, changes: { from: string; to: string; price?: number | null; stopSell?: boolean; roomTypeId?: string }[], token: string) =>
+      request<unknown>(`/properties/${propertyId}/rates`, { method: 'PUT', body: { changes }, token }),
   },
   /** Hostels' cash drawer: shifts, money in and out (MAD). */
   cashDesk: {

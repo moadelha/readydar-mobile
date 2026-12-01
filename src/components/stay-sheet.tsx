@@ -12,6 +12,7 @@ import { useLanguage } from '@/lib/i18n/language-context';
 import { useHostelStrings } from '@/lib/i18n/hostel-strings';
 import { useDeskStrings } from '@/lib/i18n/desk-strings';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
+import { usePlannerStrings } from '@/lib/i18n/planner-strings';
 import { useHostAccess } from '@/lib/access';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { eventAccentColor, dateLocale } from '@/lib/calendar-visuals';
@@ -24,7 +25,18 @@ import { colors, radius, spacing, typography } from '@/theme';
  * was booked, whether the guest is here and their details are in — with the
  * desk's actions: arrived / checked out, register, payment, check-in link.
  */
-export function StaySheet({ event, onClose, onChanged }: { event: CalendarEvent | null; onClose: () => void; onChanged: () => void }) {
+export function StaySheet({
+  event,
+  onClose,
+  onChanged,
+  onMove,
+}: {
+  event: CalendarEvent | null;
+  onClose: () => void;
+  onChanged: () => void;
+  /** The bed plan: offers Change bed (a stay with a booking only). */
+  onMove?: () => void;
+}) {
   const { session } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -32,6 +44,7 @@ export function StaySheet({ event, onClose, onChanged }: { event: CalendarEvent 
   const hs = useHostelStrings();
   const ds = useDeskStrings();
   const st = useRedesignStrings().stay;
+  const pl = usePlannerStrings();
   const { has } = useHostAccess();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -141,6 +154,7 @@ export function StaySheet({ event, onClose, onChanged }: { event: CalendarEvent 
                 }}
               />
             ) : null}
+            {onMove && e.reservationId ? <Pill icon="swap-horizontal-outline" label={pl.moveBed} onPress={onMove} /> : null}
             {has('REPORTS') ? (
               <Pill icon="cash-outline" label={ds.shortPay} onPress={() => go('/host/desk/pay', { ...(stayRef(e) as Record<string, string>), name })} />
             ) : null}

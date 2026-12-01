@@ -1,8 +1,11 @@
+import { PriceSheet, PriceTarget } from '@/components/price-sheet';
+import { usePlannerStrings } from '@/lib/i18n/planner-strings';
+import type { RatesCalendar } from '@/lib/api';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { BedPlan } from '@/components/bed-plan';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager } from 'react-native';
 import { Text } from '@/components/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -60,10 +63,12 @@ type CalendarView = 'LIST' | 'MONTH';
 // Weeks start on Monday (weekdayLetters), like the web calendar and the
 // calendars hosts use in Europe and Morocco.
 /** How many upcoming days the Listings view's per-property strip covers. */
-const LIST_WINDOW_DAYS = 14;
+/** The planning shows four weeks; the arrows move two weeks at a time. */
+const LIST_WINDOW_DAYS = 28;
+const LIST_STEP = 14;
 /** The planning's sizes: property names column, day column, header row. */
 const PLAN_LABEL = 104;
-const PLAN_COL = 44;
+const PLAN_COL = 46;
 const PLAN_HEAD = 38;
 
 /**
@@ -137,6 +142,12 @@ function CalendarScreen() {
   const { propertyId: initialPropertyId, at: requestedAt } = useLocalSearchParams<{ propertyId?: string; at?: string }>();
 
   const [view, setView] = useState<CalendarView>(initialPropertyId ? 'MONTH' : 'LIST');
+  /** First day of the planning (today by default; the arrows move it). */
+  const [planStart, setPlanStart] = useState(todayIso());
+  /** Each property's price and restrictions per night in the planning. */
+  const [ratesByProperty, setRatesByProperty] = useState<Record<string, RatesCalendar>>({});
+  const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
+  const pl = usePlannerStrings();
   const [monthCursor, setMonthCursor] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -187,14 +198,24 @@ function CalendarScreen() {
       setProperties(propertyList);
 
       if (view === 'LIST') {
-        const from = todayIso();
+        const from = planStart;
         const to = addDaysIso(from, LIST_WINDOW_DAYS - 1);
-        const [list, overview] = await Promise.all([
+        const [list, overview, priced] = await Promise.all([
           api.properties.getCalendar(from, to, session.accessToken),
           api.properties.getStatusOverview(session.accessToken),
+          // Prices only add to the planning: it works without them.
+          Promise.all(
+            propertyList.map((pr) =>
+              api.rates.get(pr.id, from, LIST_WINDOW_DAYS, session.accessToken).then(
+                (r) => [pr.id, r] as const,
+                () => null,
+              ),
+            ),
+          ),
         ]);
         setListEvents(list);
         setStatusOverview(overview);
+        setRatesByProperty(Object.fromEntries(priced.filter((x): x is NonNullable<typeof x> => !!x)));
       } else {
         const from = ymd(year, month, 1);
         const to = ymd(year, month, daysInMonth);
@@ -207,7 +228,7 @@ function CalendarScreen() {
       setIsLoading(false);
       setRefreshing(false);
     }
-  }, [session, view, year, month, daysInMonth, t]);
+  }, [session, view, year, month, daysInMonth, t, planStart]);
 
   useFocusEffect(
     useCallback(() => {
@@ -226,10 +247,11 @@ function CalendarScreen() {
   );
 
   /** Days from today to an ISO day (negative = before today). */
-  const daysFromToday = (iso: string) => Math.round((parseDateOnly(iso).getTime() - parseDateOnly(today).getTime()) / 86_400_000);
+  /** Days from the planning's first day to an ISO day (negative = before it). */
+  const daysFromToday = (iso: string) => Math.round((parseDateOnly(iso).getTime() - parseDateOnly(planStart).getTime()) / 86_400_000);
   const listDays = useMemo(
-    () => Array.from({ length: LIST_WINDOW_DAYS }, (_, i) => addDaysIso(today, i)),
-    [today],
+    () => Array.from({ length: LIST_WINDOW_DAYS }, (_, i) => addDaysIso(planStart, i)),
+    [planStart],
   );
   const listEventsByProperty = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
@@ -744,6 +766,34 @@ function CalendarScreen() {
                     scroll, so they stay put), two weeks across, each stay a bar
                     with the guest's name in its channel's colour. A night is
                     drawn from the middle of its day to the middle of the next. */}
+                <View style={styles.planNav}>
+                  <Pressable
+                    onPress={() => setPlanStart(addDaysIso(planStart, -LIST_STEP))}
+                    style={styles.planNavBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={pl.earlier}
+                    hitSlop={4}
+                  >
+                    <Ionicons name="chevron-back" size={20} color={colors.ink} style={rtlFlip} />
+                  </Pressable>
+                  <Text style={styles.planRange}>
+                    {`${parseDateOnly(planStart).toLocaleDateString(locale, { day: 'numeric', month: 'short' })} – ${parseDateOnly(addDaysIso(planStart, LIST_WINDOW_DAYS - 1)).toLocaleDateString(locale, { day: 'numeric', month: 'short' })}`}
+                  </Text>
+                  <Pressable
+                    onPress={() => setPlanStart(addDaysIso(planStart, LIST_STEP))}
+                    style={styles.planNavBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={pl.later}
+                    hitSlop={4}
+                  >
+                    <Ionicons name="chevron-forward" size={20} color={colors.ink} style={rtlFlip} />
+                  </Pressable>
+                  {planStart !== today && (
+                    <Pressable onPress={() => setPlanStart(today)} style={styles.planTodayBtn} accessibilityRole="button">
+                      <Text style={styles.planTodayText}>{pl.today}</Text>
+                    </Pressable>
+                  )}
+                </View>
                 <View style={styles.planGrid}>
                   <View style={{ width: PLAN_LABEL }}>
                     <View style={{ height: PLAN_HEAD }} />
@@ -783,10 +833,26 @@ function CalendarScreen() {
                       {visibleProperties.map((p) => {
                         const stays = (listEventsByProperty[p.id] ?? []).filter((e) => e.kind === 'GUEST_STAY');
                         return (
-                          <View key={p.id} style={styles.planRow}>
-                            {listDays.map((d) => (
-                              <View key={d} style={[styles.planCell, d === today && styles.planToday]} />
-                            ))}
+                          <Pressable
+                            key={p.id}
+                            style={styles.planRow}
+                            onPress={(ev) => {
+                              const i = Math.floor(ev.nativeEvent.locationX / PLAN_COL);
+                              const d = listDays[I18nManager.isRTL ? listDays.length - 1 - i : i];
+                              const rc = ratesByProperty[p.id];
+                              const r = rc?.days.find((x) => x.date === d);
+                              if (!d || d < today || !rc) return;
+                              setPriceTarget({ propertyId: p.id, title: p.name, date: d, rate: r?.rate ?? null, stopSell: !!r?.stopSell, currency: rc.currency });
+                            }}
+                          >
+                            {listDays.map((d) => {
+                              const r = ratesByProperty[p.id]?.days.find((x) => x.date === d);
+                              return (
+                                <View key={d} style={[styles.planCell, d === today && styles.planToday, r?.stopSell && { backgroundColor: colors.dangerBg }]}>
+                                  <Text style={styles.planPrice}>{r?.stopSell ? '×' : r?.rate != null ? Math.round(r.rate) : ''}</Text>
+                                </View>
+                              );
+                            })}
                             {stays.map((e) => {
                               const from = Math.max(-0.5, daysFromToday(e.date.slice(0, 10)));
                               const to = Math.min(listDays.length - 0.5, daysFromToday((e.endDate || e.date).slice(0, 10)));
@@ -807,13 +873,14 @@ function CalendarScreen() {
                                 </Pressable>
                               );
                             })}
-                          </View>
+                          </Pressable>
                         );
                       })}
                     </View>
                   </ScrollView>
                 </View>
                 <View style={{ marginTop: spacing.md }}>{legend}</View>
+                <Text style={[typography.caption, { marginTop: spacing.xs }]}>{pl.tapNightHint}</Text>
                 {(() => {
                   const due = visibleProperties.filter((p) => statusByProperty[p.id]?.status === 'NEEDS_CLEANING').map((p) => p.name);
                   return due.length ? <Text style={[typography.caption, { marginTop: spacing.sm }]}>{rds.cleaningDue(due.join(', '))}</Text> : null;
@@ -1020,6 +1087,14 @@ function CalendarScreen() {
         </Pressable>
       </Modal>
 
+      <PriceSheet
+        target={priceTarget}
+        onClose={() => setPriceTarget(null)}
+        onSaved={() => {
+          setPriceTarget(null);
+          load();
+        }}
+      />
     </Screen>
   );
 }
@@ -1115,7 +1190,7 @@ const styles = StyleSheet.create({
   addLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 40, paddingHorizontal: 14, borderRadius: radius.sm, backgroundColor: colors.primary },
   addLinkText: { color: colors.onPrimary, fontWeight: '600', fontSize: 14 },
   planGrid: { flexDirection: 'row', backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden' },
-  planLabel: { height: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.border },
+  planLabel: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.border },
   planLabelText: { flex: 1, fontSize: 13, lineHeight: 17, fontWeight: '600', color: colors.ink },
   planCleanDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
   planHeadRow: { flexDirection: 'row' },
@@ -1123,9 +1198,15 @@ const styles = StyleSheet.create({
   planWeekday: { fontSize: 10, color: colors.inkFaint, fontWeight: '500' },
   planDayNum: { fontSize: 13, fontWeight: '600', color: colors.ink, fontVariant: ['tabular-nums'] },
   planToday: { backgroundColor: colors.successBg },
-  planRow: { height: 48, flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.border },
-  planCell: { width: PLAN_COL, borderLeftWidth: 1, borderLeftColor: colors.border },
-  planBar: { position: 'absolute', top: 10, bottom: 10, borderRadius: radius.sm, justifyContent: 'center', paddingHorizontal: 6 },
+  planRow: { height: 56, flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.border },
+  planCell: { width: PLAN_COL, borderStartWidth: 1, borderStartColor: colors.border, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 3 },
+  planPrice: { fontSize: 10, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  planNav: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm },
+  planNavBtn: { width: 40, height: 40, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white, alignItems: 'center', justifyContent: 'center' },
+  planRange: { flex: 1, textAlign: 'center', fontSize: 15, fontWeight: '600', color: colors.ink },
+  planTodayBtn: { minHeight: 40, paddingHorizontal: 12, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.primary, justifyContent: 'center' },
+  planTodayText: { fontSize: 13, fontWeight: '600', color: colors.primary },
+  planBar: { position: 'absolute', top: 6, bottom: 20, borderRadius: radius.sm, justifyContent: 'center', paddingHorizontal: 6 },
   planBarText: { fontSize: 11, fontWeight: '600' },
   fab: {
     position: 'absolute',

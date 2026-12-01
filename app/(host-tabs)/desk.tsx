@@ -274,6 +274,14 @@ export default function DeskScreen() {
           <Text style={typography.h3}>{title}</Text>
           {list.length > 0 && <Text style={typography.caption}>{count}</Text>}
         </View>
+        {/* One segment per stay: filled once done (arrived / checked out). */}
+        {list.length > 0 && (
+          <View style={styles.progress} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            {list.map((e) => (
+              <View key={e.id} style={[styles.progressSeg, (mode === 'arrival' ? e.checkedInAt : e.checkedOutAt) && styles.progressDone]} />
+            ))}
+          </View>
+        )}
         {list.length === 0 ? (
           <View style={styles.emptyLine}>
             <Text style={typography.bodyMuted}>{empty}</Text>
@@ -397,6 +405,9 @@ const styles = StyleSheet.create({
   },
   pillText: { fontSize: 13, fontWeight: '600', color: colors.green700 },
   quickRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  progress: { flexDirection: 'row', gap: 3, marginBottom: spacing.sm },
+  progressSeg: { flex: 1, height: 4, borderRadius: 2, backgroundColor: colors.border },
+  progressDone: { backgroundColor: colors.primary },
   summary: { flexDirection: 'row', marginTop: spacing.md, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
   tile: { flex: 1, paddingVertical: 12, paddingHorizontal: 10, gap: 2 },
   tileDivider: { borderStartWidth: 1, borderStartColor: colors.border },

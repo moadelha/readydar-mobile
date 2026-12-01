@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet, ScrollView, Share } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
@@ -36,12 +36,14 @@ export default function NewStayScreen() {
   const hs = useHostelStrings();
   const toast = useToast();
   const { has } = useHostAccess();
+  // From the bed plan's empty night: that room type and night.
+  const params = useLocalSearchParams<{ propertyId?: string; roomTypeId?: string; date?: string }>();
 
   const [board, setBoard] = useState<HousekeepingBoard | null>(null);
-  const [propertyId, setPropertyId] = useState<string | null>(null);
+  const [propertyId, setPropertyId] = useState<string | null>(params.propertyId ?? null);
   const [when, setWhen] = useState<'today' | 'later'>('today');
   const [day, setDay] = useState<string | null>(null);
-  const [roomTypeId, setRoomTypeId] = useState<string | null>(null);
+  const [roomTypeId, setRoomTypeId] = useState<string | null>(params.roomTypeId ?? null);
   const [roomCount, setRoomCount] = useState(1);
   const [nights, setNights] = useState(1);
   const [guestCount, setGuestCount] = useState(1);
@@ -59,7 +61,10 @@ export default function NewStayScreen() {
       .then((b) => {
         setBoard(b);
         setPropertyId((id) => id ?? b.properties[0]?.propertyId ?? null);
-        setDay((d) => d ?? addDaysIso(b.today, 1));
+        if (params.date && params.date > b.today) {
+          setWhen('later');
+          setDay(params.date);
+        } else setDay((d) => d ?? addDaysIso(b.today, 1));
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : s.stayError));
   }, [session, s.stayError]);
@@ -194,7 +199,9 @@ export default function NewStayScreen() {
         />
         {when === 'later' && today && day && (
           <View style={{ marginTop: spacing.sm }}>
-            <DayChips today={addDaysIso(today, 1)} value={day} onChange={setDay} count={21} labelOf={dayLabel} />
+            <DayChips today={addDaysIso(today, 1)} value={day} onChange={setDay} count={90} labelOf={dayLabel} />
+            {/* The chosen day in words: it may sit off-screen in the chips. */}
+            <Text style={[typography.caption, { marginTop: spacing.sm }]}>{formatDay(day, lang, { utc: true })}</Text>
           </View>
         )}
 
