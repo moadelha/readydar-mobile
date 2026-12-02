@@ -67,7 +67,7 @@ type CalendarView = 'LIST' | 'MONTH';
 const LIST_WINDOW_DAYS = 28;
 const LIST_STEP = 14;
 /** The planning's sizes: property names column, day column, header row. */
-const PLAN_LABEL = 104;
+const PLAN_LABEL = 136;
 const PLAN_COL = 46;
 const PLAN_HEAD = 38;
 
@@ -809,7 +809,11 @@ function CalendarScreen() {
                           style={styles.planLabel}
                           accessibilityRole="button"
                         >
-                          {st === 'NEEDS_CLEANING' && <View style={styles.planCleanDot} />}
+                          {/* The photo first: the quickest way for a host to find a place. */}
+                          <View>
+                            <PropertyThumb photoUrl={propertyCoverUrl(p, 120)} size={36} />
+                            {st === 'NEEDS_CLEANING' && <View style={styles.planCleanDot} />}
+                          </View>
                           <Text style={styles.planLabelText} numberOfLines={2}>
                             {p.name}
                           </Text>
@@ -1191,8 +1195,8 @@ const styles = StyleSheet.create({
   addLinkText: { color: colors.onPrimary, fontWeight: '600', fontSize: 14 },
   planGrid: { flexDirection: 'row', backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden' },
   planLabel: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.border },
-  planLabelText: { flex: 1, fontSize: 13, lineHeight: 17, fontWeight: '600', color: colors.ink },
-  planCleanDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
+  planLabelText: { flex: 1, fontSize: 12, lineHeight: 16, fontWeight: '600', color: colors.ink },
+  planCleanDot: { position: 'absolute', top: -3, end: -3, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.white },
   planHeadRow: { flexDirection: 'row' },
   planHeadCell: { width: PLAN_COL, alignItems: 'center', justifyContent: 'center', borderLeftWidth: 1, borderLeftColor: colors.border },
   planWeekday: { fontSize: 10, color: colors.inkFaint, fontWeight: '500' },
