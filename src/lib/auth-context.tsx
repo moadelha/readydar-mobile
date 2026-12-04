@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'expo-router';
 import {
@@ -61,6 +62,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(false);
     });
   }, []);
+
+  /**
+   * Is the account behind this phone's session still there? A deleted
+   * account (a demo that was removed) keeps a valid access token for up to
+   * 15 minutes, and the API then answers 404 "User not found" rather than
+   * 401 — so nothing signed the app out, and Profile (with Log out) waited
+   * forever for a user that no longer exists. Checked when the app opens
+   * and each time it comes back to the front; a network error changes
+   * nothing.
+   */
+  const sessionToken = session?.accessToken ?? null;
+  useEffect(() => {
+    if (!sessionToken) return;
+    const check = () => {
+      const token = sessionToken;
+      api.users.getMe(token).catch(async (err) => {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) {
+          await clearStoredSession();
+          setSession(null);
+          resetNavigationStack(router);
+          router.replace('/login');
+        }
+      });
+    };
+    check();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') check();
+    });
+    return () => sub.remove();
+  }, [sessionToken, router]);
 
   useEffect(() => {
     registerForceLogoutHandler(() => {

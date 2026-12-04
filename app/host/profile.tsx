@@ -68,7 +68,20 @@ export default function HostProfileScreen() {
     }
   }
 
-  if (!me) return <LoadingScreen />;
+  // Log out must stay reachable when the profile can't load (an account
+  // that no longer exists, no network): never an endless spinner here.
+  if (!me) {
+    if (!error) return <LoadingScreen />;
+    return (
+      <Screen>
+        <Stack.Screen options={{ headerShown: true, title: t.common.profile, headerBackTitle: t.common.back }} />
+        <View style={{ padding: spacing.lg, gap: spacing.md }}>
+          <ErrorBanner message={error} onRetry={load} />
+          <Button label={t.common.logOut} onPress={() => logout()} variant="danger" />
+        </View>
+      </Screen>
+    );
+  }
 
   return (
     <Screen>
