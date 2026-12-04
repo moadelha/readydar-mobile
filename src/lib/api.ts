@@ -885,6 +885,19 @@ export type MoveQuote =
   | { typeChange: false }
   | { typeChange: true; from: string; fromTypeName: string; toTypeName: string; backToBooked: boolean; nights: number; bookedPerNight: number; newPerNight: number; difference: number; currency: string };
 
+/** GET /insights/:propertyId/auto — automatic pricing: settings and what it changed. */
+export interface AutoPricingState {
+  enabled: boolean;
+  minStays: boolean;
+  /** No room types: the limits are for the whole place, and minimum stays can be fixed. */
+  wholePlace: boolean;
+  limits: { roomTypeId: string | null; name: string | null; price: number | null; min: number | null; max: number | null }[];
+  lastRunAt: string | null;
+  lastError: string | null;
+  prices: { roomTypeId: string | null; roomTypeName: string | null; from: string; to: string; nights: number; basePrice: number; price: number; reasons: { code: string; events?: string[] }[] }[];
+  restored?: number;
+}
+
 /** One night's price and restrictions (GET /properties/:id/rates). */
 export interface RateDay {
   date: string;
@@ -1445,6 +1458,15 @@ export const api = {
       request<RatesCalendar>(`/properties/${propertyId}/rates?from=${from}&days=${days}${roomTypeId ? `&roomTypeId=${roomTypeId}` : ''}`, { token }),
     apply: (propertyId: string, changes: { from: string; to: string; price?: number | null; stopSell?: boolean; roomTypeId?: string }[], token: string) =>
       request<unknown>(`/properties/${propertyId}/rates`, { method: 'PUT', body: { changes }, token }),
+  },
+  /** Automatic pricing (Pro and Hostel plans). */
+  autoPricing: {
+    get: (propertyId: string, token: string) => request<AutoPricingState>(`/insights/${propertyId}/auto`, { token }),
+    set: (
+      propertyId: string,
+      body: { enabled?: boolean; minStays?: boolean; limits?: { roomTypeId: string | null; min: number; max: number | null }[] },
+      token: string,
+    ) => request<AutoPricingState>(`/insights/${propertyId}/auto`, { method: 'PUT', body, token }),
   },
   /** Hostels' cash drawer: shifts, money in and out (MAD). */
   cashDesk: {

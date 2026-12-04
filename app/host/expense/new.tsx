@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { Text, TextInput } from '@/components/text';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -7,7 +7,10 @@ import { api, Property, ExpenseCategory, propertyCoverUrl } from '@/lib/api';
 import { Screen, TextField, Chip, SegmentedControl } from '@/components/ui';
 import { PropertyThumb } from '@/components/host-ui';
 import { Button } from '@/components/Button';
-import { EXPENSE_CATEGORY_LABELS } from '@/lib/status';
+import { EXPENSE_CATEGORY_ICONS, EXPENSE_CATEGORY_LABELS } from '@/lib/status';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useProStrings } from '@/lib/i18n/pro-strings';
+import { useToast } from '@/lib/toast';
 import { propertyColor } from '@/lib/property-colors';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -39,11 +42,19 @@ function equalSplit(total: number, ids: string[]): Record<string, number> {
   return shares;
 }
 
+/** The last property and category used, so the next expense starts there. */
+const LAST_KEY = 'readydar_expense_last';
+
 export default function NewExpenseScreen() {
   const { propertyId: preselectedPropertyId } = useLocalSearchParams<{ propertyId?: string }>();
   const { session } = useAuth();
   const router = useRouter();
   const { t } = useLanguage();
+  const x = useProStrings().expense;
+  const toast = useToast();
+  const amountRef = useRef<any>(null);
+  /** Several properties or the business: the less common cases, folded away. */
+  const [advanced, setAdvanced] = useState(false);
 
   const [properties, setProperties] = useState<Property[]>([]);
   const [scopeMode, setScopeMode] = useState<ScopeMode>('SINGLE');
@@ -61,7 +72,24 @@ export default function NewExpenseScreen() {
 
   useEffect(() => {
     if (!session) return;
-    api.properties.listMine(session.accessToken).then(setProperties).catch(() => {});
+    api.properties
+      .listMine(session.accessToken)
+      .then(async (list) => {
+        setProperties(list);
+        // Start where the last expense was entered (unless a property was given).
+        try {
+          const last = JSON.parse((await AsyncStorage.getItem(LAST_KEY)) ?? 'null') as { propertyId?: string; category?: ExpenseCategory } | null;
+          if (last?.category && CATEGORY_OPTIONS.includes(last.category)) setCategory(last.category);
+          if (!preselectedPropertyId) {
+            const keep = last?.propertyId && list.some((p) => p.id === last.propertyId) ? last.propertyId : list.length === 1 ? list[0].id : null;
+            if (keep) setPropertyId(keep);
+          }
+        } catch {
+          // Nothing remembered: the form simply starts empty.
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
   const amountNumber = Number(amount);
@@ -82,7 +110,7 @@ export default function NewExpenseScreen() {
   );
   const customMatchesTotal = isValidAmount && Math.round(amountNumber) === customSum;
 
-  async function handleSubmit() {
+  async function handleSubmit(another = false) {
     if (!session) return;
     setError(null);
 
@@ -117,7 +145,17 @@ export default function NewExpenseScreen() {
           );
         }
       }
-      router.replace('/(host-tabs)/expenses');
+      AsyncStorage.setItem(LAST_KEY, JSON.stringify({ propertyId: scopeMode === 'SINGLE' ? propertyId : null, category })).catch(() => {});
+      if (another) {
+        // Same property, category and day: only the amount and the note change.
+        toast.show(x.savedOne(`${amount} MAD`));
+        setAmount('');
+        setNote('');
+        amountRef.current?.focus?.();
+        return;
+      }
+      if (router.canGoBack()) router.back();
+      else router.replace('/(host-tabs)/expenses');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t.expenseNew.errorCreate);
     } finally {
@@ -129,18 +167,91 @@ export default function NewExpenseScreen() {
     <Screen>
       <Stack.Screen options={{ headerShown: true, title: t.expenseNew.headerTitle, headerBackTitle: t.common.back }} />
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.sectionLabel}>{t.expenseNew.propertyLabel}</Text>
-        <SegmentedControl
-          value={scopeMode}
-          onChange={(v) => setScopeMode(v)}
-          options={[
-            { value: 'SINGLE', label: t.expenseNew.scopeSingle },
-            { value: 'MULTIPLE', label: t.expenseNew.scopeMultiple },
-            { value: 'BUSINESS', label: t.expenseNew.scopeBusiness },
-          ]}
-        />
+        {/* How much first: it's what the host has in hand (the receipt). */}
+        <Text style={styles.amountHint}>{x.amountHint}</Text>
+        <View style={styles.amountRow}>
+          <TextInput
+            ref={amountRef}
+            value={amount}
+            onChangeText={(v) => setAmount(v.replace(',', '.'))}
+            keyboardType="decimal-pad"
+            placeholder="0"
+            placeholderTextColor={colors.inkFaint}
+            autoFocus
+            style={styles.amountInput}
+            accessibilityLabel={t.expenseNew.amountLabel}
+          />
+          <Text style={styles.amountCur}>MAD</Text>
+        </View>
 
-        {scopeMode === 'SINGLE' && (
+        <Text style={styles.sectionLabel}>{x.forWhat}</Text>
+        <View style={styles.tiles}>
+          {CATEGORY_OPTIONS.map((c) => {
+            const on = category === c;
+            return (
+              <Pressable
+                key={c}
+                onPress={() => setCategory(c)}
+                style={[styles.tile, on && styles.tileOn]}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: on }}
+              >
+                <Ionicons name={EXPENSE_CATEGORY_ICONS[c] as any} size={22} color={on ? colors.onPrimary : colors.green700} />
+                <Text style={[styles.tileText, on && { color: colors.onPrimary }]} numberOfLines={2}>
+                  {t.expenses.categoryLabels[c]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Text style={styles.sectionLabel}>{x.where}</Text>
+        {!advanced && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.propRow}>
+            {properties.map((p) => {
+              const on = scopeMode === 'SINGLE' && propertyId === p.id;
+              return (
+                <Pressable
+                  key={p.id}
+                  onPress={() => {
+                    setScopeMode('SINGLE');
+                    setPropertyId(p.id);
+                  }}
+                  style={[styles.propCard, on && styles.propCardOn]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: on }}
+                >
+                  <PropertyThumb photoUrl={propertyCoverUrl(p, 160)} size={64} />
+                  <Text style={[styles.propName, on && { color: colors.primary }]} numberOfLines={2}>
+                    {p.name}
+                  </Text>
+                  {on && (
+                    <View style={styles.propCheck}>
+                      <Ionicons name="checkmark" size={12} color={colors.onPrimary} />
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+        <Pressable onPress={() => setAdvanced((v) => !v)} style={styles.advancedLink} accessibilityRole="button" accessibilityState={{ expanded: advanced }}>
+          <Ionicons name={advanced ? 'chevron-up' : 'chevron-down'} size={16} color={colors.green700} />
+          <Text style={styles.advancedText}>{x.severalOrBusiness}</Text>
+        </Pressable>
+        {advanced && (
+          <SegmentedControl
+            value={scopeMode}
+            onChange={(v) => setScopeMode(v)}
+            options={[
+              { value: 'SINGLE', label: t.expenseNew.scopeSingle },
+              { value: 'MULTIPLE', label: t.expenseNew.scopeMultiple },
+              { value: 'BUSINESS', label: t.expenseNew.scopeBusiness },
+            ]}
+          />
+        )}
+
+        {advanced && scopeMode === 'SINGLE' && (
           <View style={styles.optionList}>
             {properties.map((p) => {
               const selected = propertyId === p.id;
@@ -235,24 +346,7 @@ export default function NewExpenseScreen() {
           </View>
         )}
 
-        <View style={{ marginTop: spacing.lg }}>
-          <TextField
-            label={t.expenseNew.amountLabel}
-            value={amount}
-            onChangeText={setAmount}
-            keyboardType="decimal-pad"
-            placeholder={t.expenseNew.amountPlaceholder}
-          />
-        </View>
-
-        <Text style={styles.sectionLabel}>{t.expenseNew.categoryLabel}</Text>
-        <View style={styles.chipRow}>
-          {CATEGORY_OPTIONS.map((c) => (
-            <Chip key={c} label={t.expenses.categoryLabels[c]} active={category === c} onPress={() => setCategory(c)} />
-          ))}
-        </View>
-
-        <Text style={styles.sectionLabel}>{t.expenseNew.dateLabel}</Text>
+        <Text style={styles.sectionLabel}>{x.when}</Text>
         <View style={styles.chipRow}>
           <Chip label={t.expenseNew.dateToday} active={date === todayIso()} onPress={() => setDate(todayIso())} />
           <Chip label={t.expenseNew.dateYesterday} active={date === yesterdayIso()} onPress={() => setDate(yesterdayIso())} />
@@ -280,10 +374,12 @@ export default function NewExpenseScreen() {
 
         <Button
           label={isSubmitting ? t.expenseNew.saving : t.expenseNew.save}
-          onPress={handleSubmit}
+          onPress={() => handleSubmit(false)}
           loading={isSubmitting}
           style={{ marginTop: spacing.lg }}
         />
+        <Button label={x.saveAndNew} variant="outline" onPress={() => handleSubmit(true)} disabled={isSubmitting} style={{ marginTop: spacing.sm }} />
+        <Text style={[typography.caption, { marginTop: spacing.sm, textAlign: 'center' }]}>{x.remembered}</Text>
       </ScrollView>
     </Screen>
   );
@@ -292,6 +388,21 @@ export default function NewExpenseScreen() {
 const styles = StyleSheet.create({
   container: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
   sectionLabel: { ...typography.h3, marginTop: spacing.lg, marginBottom: spacing.sm },
+  amountHint: { ...typography.label, textAlign: 'center' },
+  amountRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'center', gap: 8, marginTop: spacing.xs, borderBottomWidth: 2, borderBottomColor: colors.primary, paddingBottom: 4, alignSelf: 'center', minWidth: 200 },
+  amountInput: { fontSize: 44, lineHeight: 52, fontWeight: '600', color: colors.ink, textAlign: 'center', minWidth: 120, padding: 0, fontVariant: ['tabular-nums'] },
+  amountCur: { fontSize: 18, fontWeight: '600', color: colors.inkMuted },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  tile: { width: '31.5%', minHeight: 76, alignItems: 'center', justifyContent: 'center', gap: 6, padding: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white },
+  tileOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  tileText: { fontSize: 12, lineHeight: 15, fontWeight: '600', color: colors.ink, textAlign: 'center' },
+  propRow: { gap: spacing.sm, paddingVertical: 2 },
+  propCard: { width: 104, alignItems: 'center', gap: 6, padding: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white },
+  propCardOn: { borderColor: colors.primary, borderWidth: 2, padding: 7 },
+  propName: { fontSize: 12, lineHeight: 15, fontWeight: '600', color: colors.ink, textAlign: 'center' },
+  propCheck: { position: 'absolute', top: 6, end: 6, width: 20, height: 20, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  advancedLink: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, marginTop: spacing.xs },
+  advancedText: { fontSize: 14, fontWeight: '500', color: colors.green700 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   optionList: { marginTop: spacing.md, gap: spacing.sm },
   optionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 4 },

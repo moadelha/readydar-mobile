@@ -1,3 +1,6 @@
+import { AutoPricingSheet } from '@/components/auto-pricing-sheet';
+import { useProStrings } from '@/lib/i18n/pro-strings';
+import { useHostAccess } from '@/lib/access';
 import { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Alert, I18nManager } from 'react-native';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
@@ -67,6 +70,12 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
   const [opened, setOpened] = useState<{ event: CalendarEvent; assignment: Assignment } | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
+  const pro = useProStrings().auto;
+  const { has } = useHostAccess();
+  /** Automatic pricing: the nights it set per room type, and whether it's on. */
+  const [autoNights, setAutoNights] = useState<Record<string, Set<string>>>({});
+  const [autoOn, setAutoOn] = useState(false);
+  const [autoOpen, setAutoOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -102,6 +111,22 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
       if (cur) setCurrency(cur);
       if (!start) setStart(from);
       if (!propertyId && pid) setPropertyId(pid);
+      // The hostel plan includes automatic pricing; reading it needs Reports.
+      if (pid && has('REPORTS')) {
+        api.autoPricing.get(pid, session.accessToken).then(
+          (st) => {
+            const nights: Record<string, Set<string>> = {};
+            for (const run of st.prices) {
+              const key = run.roomTypeId ?? '';
+              nights[key] ??= new Set();
+              for (let d = run.from; d <= run.to; d = addDaysIso(d, 1)) nights[key].add(d);
+            }
+            setAutoNights(nights);
+            setAutoOn(st.enabled);
+          },
+          () => {},
+        );
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : s.planError);
     } finally {
@@ -300,7 +325,7 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
                         accessibilityRole="button"
                         accessibilityLabel={`${g.roomType.name} ${dayLabel(d, { day: 'numeric', month: 'long' })}`}
                       >
-                        <Text style={[styles.price, r?.overridden && { color: colors.primary }]}>{r?.rate != null ? money(r.rate) : p.noPrice}</Text>
+                        <Text style={[styles.price, autoNights[g.roomType.id]?.has(d) && { color: colors.success }]}>{r?.rate != null ? money(r.rate) : p.noPrice}</Text>
                         <Text style={[styles.left, closed && { color: colors.danger }, r?.available === 0 && { color: colors.warning }]} numberOfLines={1}>
                           {closed ? p.closed : r ? (r.available === 0 ? p.full : String(r.available)) : ''}
                         </Text>
@@ -318,7 +343,7 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
                     const r = rateOn(d);
                     return (
                       <View key={d} style={styles.bandCell}>
-                        <Text style={[styles.bandPrice, r?.stopSell && { color: colors.danger }]}>{r?.stopSell ? '×' : r?.rate != null ? money(r.rate) : ''}</Text>
+                        <Text style={[styles.bandPrice, autoNights[g.roomType.id]?.has(d) && { color: colors.success, fontWeight: '700' }, r?.stopSell && { color: colors.danger }]}>{r?.stopSell ? '×' : r?.rate != null ? money(r.rate) : ''}</Text>
                       </View>
                     );
                   })}
@@ -397,6 +422,18 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
             value={lens}
             onChange={setLens}
           />
+          {lens === 'prices' && property && (
+            <Pressable
+              onPress={() => setAutoOpen(true)}
+              style={({ pressed }) => [styles.autoBtn, pressed && { backgroundColor: colors.surface2 }]}
+              accessibilityRole="button"
+            >
+              <Ionicons name="flash-outline" size={18} color={colors.green700} />
+              <Text style={styles.autoBtnText}>{pro.button}</Text>
+              <Text style={[styles.autoState, { color: autoOn ? colors.success : colors.inkFaint }]}>{autoOn ? pro.on : pro.off}</Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
+            </Pressable>
+          )}
           {error && <ErrorBanner message={error} onRetry={load} />}
         </View>
 
@@ -424,6 +461,9 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
               ) : null}
             </View>
             <Text style={[typography.caption, { paddingHorizontal: spacing.lg, marginTop: spacing.xs }]}>{lens === 'beds' ? p.tapHint : p.tapPriceHint}</Text>
+            {Object.values(autoNights).some((x) => x.size > 0) && (
+              <Text style={[typography.caption, { paddingHorizontal: spacing.lg, marginTop: 2, color: colors.success }]}>{`● ${pro.autoNight}`}</Text>
+            )}
           </>
         )}
       </ScrollView>
@@ -443,6 +483,11 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
           setMoveTarget(null);
           load();
         }}
+      />
+      <AutoPricingSheet
+        target={autoOpen && property ? { propertyId: property.propertyId, propertyName: property.propertyName, currency } : null}
+        onClose={() => setAutoOpen(false)}
+        onChanged={load}
       />
       <PriceSheet
         target={priceTarget}
@@ -507,6 +552,9 @@ const styles = StyleSheet.create({
   barText: { fontSize: 12, fontWeight: '600', color: colors.ink, marginStart: 2 },
   ooo: { position: 'absolute', top: 7, bottom: 7, borderRadius: radius.sm, backgroundColor: colors.surface2, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.lineStrong, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6 },
   oooText: { fontSize: 11, color: colors.inkMuted },
+  autoBtn: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.md, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white },
+  autoBtnText: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.ink },
+  autoState: { fontSize: 12, fontWeight: '600' },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingHorizontal: spacing.lg, marginTop: spacing.md },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   swatch: { width: 18, height: 10, borderRadius: 3, position: 'relative', top: 0, bottom: 0 },

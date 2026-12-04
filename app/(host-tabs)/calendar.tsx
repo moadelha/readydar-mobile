@@ -1,3 +1,6 @@
+import { useHostAccess } from '@/lib/access';
+import { AutoPricingSheet, AutoTarget } from '@/components/auto-pricing-sheet';
+import { useProStrings } from '@/lib/i18n/pro-strings';
 import { PriceSheet, PriceTarget } from '@/components/price-sheet';
 import { usePlannerStrings } from '@/lib/i18n/planner-strings';
 import type { RatesCalendar } from '@/lib/api';
@@ -148,6 +151,13 @@ function CalendarScreen() {
   const [ratesByProperty, setRatesByProperty] = useState<Record<string, RatesCalendar>>({});
   const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
   const pl = usePlannerStrings();
+  const pro = useProStrings().auto;
+  const { isPro } = usePlanConsole();
+  const { has: hasPerm } = useHostAccess();
+  /** Automatic pricing: which nights it set, per property, and whether it's on. */
+  const [autoNights, setAutoNights] = useState<Record<string, Set<string>>>({});
+  const [autoOn, setAutoOn] = useState<Record<string, boolean>>({});
+  const [autoTarget, setAutoTarget] = useState<AutoTarget | null>(null);
   const [monthCursor, setMonthCursor] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -216,6 +226,28 @@ function CalendarScreen() {
         setListEvents(list);
         setStatusOverview(overview);
         setRatesByProperty(Object.fromEntries(priced.filter((x): x is NonNullable<typeof x> => !!x)));
+        // Pro: which nights automatic pricing set (shown in green). Optional.
+        if (isPro && hasPerm('REPORTS')) {
+          const autos = await Promise.all(
+            propertyList.map((pr) =>
+              api.autoPricing.get(pr.id, session.accessToken).then(
+                (st) => [pr.id, st] as const,
+                () => null,
+              ),
+            ),
+          );
+          const nights: Record<string, Set<string>> = {};
+          const on: Record<string, boolean> = {};
+          for (const x of autos) {
+            if (!x) continue;
+            on[x[0]] = x[1].enabled;
+            const set = new Set<string>();
+            for (const run of x[1].prices) for (let d = run.from; d <= run.to; d = addDaysIso(d, 1)) set.add(d);
+            nights[x[0]] = set;
+          }
+          setAutoNights(nights);
+          setAutoOn(on);
+        }
       } else {
         const from = ymd(year, month, 1);
         const to = ymd(year, month, daysInMonth);
@@ -228,7 +260,7 @@ function CalendarScreen() {
       setIsLoading(false);
       setRefreshing(false);
     }
-  }, [session, view, year, month, daysInMonth, t, planStart]);
+  }, [session, view, year, month, daysInMonth, t, planStart, isPro]);
 
   useFocusEffect(
     useCallback(() => {
@@ -637,6 +669,7 @@ function CalendarScreen() {
             value={propertyFilter}
             onChange={setPropertyFilter}
             extraOptions={[{ value: '__NONE__', label: t.calendarHost.allProperties }]}
+            chipThreshold={0}
           />
         </View>
         <View style={{ marginTop: spacing.sm }}>
@@ -794,6 +827,23 @@ function CalendarScreen() {
                     </Pressable>
                   )}
                 </View>
+                <Pressable
+                  onPress={() => {
+                    const pr = visibleProperties[0] ?? properties[0];
+                    if (pr) setAutoTarget({ propertyId: pr.id, propertyName: pr.name, currency: ratesByProperty[pr.id]?.currency ?? pr.currency ?? 'MAD' });
+                  }}
+                  style={({ pressed }) => [styles.autoBtn, pressed && { backgroundColor: colors.surface2 }]}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="flash-outline" size={18} color={colors.green700} />
+                  <Text style={styles.autoBtnText}>{pro.button}</Text>
+                  {isPro && (
+                    <Text style={[styles.autoState, { color: Object.values(autoOn).some(Boolean) ? colors.success : colors.inkFaint }]}>
+                      {Object.values(autoOn).some(Boolean) ? pro.on : pro.off}
+                    </Text>
+                  )}
+                  <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
+                </Pressable>
                 <View style={styles.planGrid}>
                   <View style={{ width: PLAN_LABEL }}>
                     <View style={{ height: PLAN_HEAD }} />
@@ -853,7 +903,7 @@ function CalendarScreen() {
                               const r = ratesByProperty[p.id]?.days.find((x) => x.date === d);
                               return (
                                 <View key={d} style={[styles.planCell, d === today && styles.planToday, r?.stopSell && { backgroundColor: colors.dangerBg }]}>
-                                  <Text style={styles.planPrice}>{r?.stopSell ? '×' : r?.rate != null ? Math.round(r.rate) : ''}</Text>
+                                  <Text style={[styles.planPrice, autoNights[p.id]?.has(d) && styles.planPriceAuto]}>{r?.stopSell ? '×' : r?.rate != null ? Math.round(r.rate) : ''}</Text>
                                 </View>
                               );
                             })}
@@ -885,6 +935,9 @@ function CalendarScreen() {
                 </View>
                 <View style={{ marginTop: spacing.md }}>{legend}</View>
                 <Text style={[typography.caption, { marginTop: spacing.xs }]}>{pl.tapNightHint}</Text>
+                {Object.values(autoNights).some((x) => x.size > 0) && (
+                  <Text style={[typography.caption, { marginTop: 2, color: colors.success }]}>{`● ${pro.autoNight}`}</Text>
+                )}
                 {(() => {
                   const due = visibleProperties.filter((p) => statusByProperty[p.id]?.status === 'NEEDS_CLEANING').map((p) => p.name);
                   return due.length ? <Text style={[typography.caption, { marginTop: spacing.sm }]}>{rds.cleaningDue(due.join(', '))}</Text> : null;
@@ -1091,6 +1144,13 @@ function CalendarScreen() {
         </Pressable>
       </Modal>
 
+      <AutoPricingSheet
+        target={autoTarget}
+        choices={properties.map((pr) => ({ propertyId: pr.id, propertyName: pr.name, currency: ratesByProperty[pr.id]?.currency ?? pr.currency ?? 'MAD' }))}
+        onPick={setAutoTarget}
+        onClose={() => setAutoTarget(null)}
+        onChanged={load}
+      />
       <PriceSheet
         target={priceTarget}
         onClose={() => setPriceTarget(null)}
@@ -1205,6 +1265,10 @@ const styles = StyleSheet.create({
   planRow: { height: 56, flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.border },
   planCell: { width: PLAN_COL, borderStartWidth: 1, borderStartColor: colors.border, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 3 },
   planPrice: { fontSize: 10, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  planPriceAuto: { color: colors.success, fontWeight: '700' },
+  autoBtn: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.md, marginBottom: spacing.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white },
+  autoBtnText: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.ink },
+  autoState: { fontSize: 12, fontWeight: '600' },
   planNav: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm },
   planNavBtn: { width: 40, height: 40, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white, alignItems: 'center', justifyContent: 'center' },
   planRange: { flex: 1, textAlign: 'center', fontSize: 15, fontWeight: '600', color: colors.ink },

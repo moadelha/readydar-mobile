@@ -1,3 +1,4 @@
+import { useProStrings } from '@/lib/i18n/pro-strings';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Modal, Switch } from 'react-native';
 import { Text } from '@/components/text';
@@ -183,6 +184,7 @@ function HostDashboardScreen() {
   const insets = useSafeAreaInsets();
   const { has, isManager } = useHostAccess();
   const canCheckins = has('CHECKINS');
+  const xs = useProStrings().expense;
 
   const [overview, setOverview] = useState<PropertyStatusItem[]>([]);
   const { a11y } = useSetupStrings();
@@ -767,16 +769,30 @@ function HostDashboardScreen() {
                   </Pressable>
                 ))}
               </View>
-              {canCheckins && (
-                <Pressable
-                  style={({ pressed }) => [styles.quickAction, pressed && styles.quickActionPressed]}
-                  onPress={() => router.push('/host/checkin/new')}
-                  accessibilityRole="button"
-                >
-                  <Ionicons name="key-outline" size={18} color={colors.green700} />
-                  <Text style={[styles.quickActionLabel, { flex: 1 }]}>{t.dashboardHost.quickGuestCheckIn}</Text>
-                  <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
-                </Pressable>
+              {/* The two things a host adds most: a guest's check-in link, and an expense. */}
+              {(canCheckins || has('EXPENSES')) && (
+                <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                  {canCheckins && (
+                    <Pressable
+                      style={({ pressed }) => [styles.quickAction, { flex: 1 }, pressed && styles.quickActionPressed]}
+                      onPress={() => router.push('/host/checkin/new')}
+                      accessibilityRole="button"
+                    >
+                      <Ionicons name="key-outline" size={18} color={colors.green700} />
+                      <Text style={[styles.quickActionLabel, { flex: 1 }]} numberOfLines={2}>{t.dashboardHost.quickGuestCheckIn}</Text>
+                    </Pressable>
+                  )}
+                  {has('EXPENSES') && (
+                    <Pressable
+                      style={({ pressed }) => [styles.quickAction, { flex: 1 }, pressed && styles.quickActionPressed]}
+                      onPress={() => router.push('/host/expense/new')}
+                      accessibilityRole="button"
+                    >
+                      <Ionicons name="receipt-outline" size={18} color={colors.green700} />
+                      <Text style={[styles.quickActionLabel, { flex: 1 }]} numberOfLines={2}>{xs.title}</Text>
+                    </Pressable>
+                  )}
+                </View>
               )}
             </Reveal>
 
