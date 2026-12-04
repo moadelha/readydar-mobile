@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Text, TextInput } from '@/components/text';
 import { useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, LoadingScreen, ErrorBanner, PhotoViewerModal } from '@/components/ui';
@@ -57,40 +58,36 @@ export default function ConversationScreen() {
   /**
    * The keyboard and the composer. The usual KeyboardAvoidingView misses
    * here: on iPhone it doesn't count the header above it, and on Android the
-   * app draws edge to edge, so the window no longer shrinks for the keyboard.
-   * Instead, when the keyboard opens, the composer is measured where it sits
-   * on screen and lifted by exactly the part the keyboard covers — whatever
-   * the phone did on its own (nothing, or resizing the window).
+   * app draws edge to edge, so the window never shrinks for the keyboard.
+   * Measuring the composer on screen came up short on Android too (the
+   * position it reports leaves out the status bar). So the lift comes from
+   * the keyboard's own height: the composer sits just above the bottom
+   * safe-area strip (home indicator / navigation bar), and
+   *  - iPhone reports a height that includes that strip → height − strip;
+   *  - Android reports a height without the navigation bar → height.
+   * The thread screen has no tab bar under it, so nothing else is in between.
    */
-  const footerRef = useRef<View>(null);
+  const insets = useSafeAreaInsets();
+  const bottomInsetRef = useRef(insets.bottom);
+  bottomInsetRef.current = insets.bottom;
   const [keyboardLift, setKeyboardLift] = useState(0);
-  const liftRef = useRef(0);
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const measure = (keyboardTop: number) => {
-      footerRef.current?.measureInWindow((_x, y, _w, h) => {
-        // Where the composer's bottom would be without the current lift.
-        const bottom = y + h + liftRef.current;
-        const lift = Math.max(0, Math.round(bottom - keyboardTop));
-        liftRef.current = lift;
-        setKeyboardLift(lift);
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
-      });
+    const apply = (height: number) => {
+      const lift = Platform.OS === 'ios' ? height - bottomInsetRef.current : height;
+      setKeyboardLift(Math.max(0, Math.round(lift)));
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
     };
-    const show = Keyboard.addListener(showEvent, (e) => {
-      // Android may resize the window first: measure once it has settled.
-      if (Platform.OS === 'android') setTimeout(() => measure(e.endCoordinates.screenY), 60);
-      else measure(e.endCoordinates.screenY);
-    });
-    const hide = Keyboard.addListener(hideEvent, () => {
-      liftRef.current = 0;
-      setKeyboardLift(0);
-    });
-    return () => {
-      show.remove();
-      hide.remove();
-    };
+    const subs = [
+      Keyboard.addListener(showEvent, (e) => apply(e.endCoordinates.height)),
+      // The keyboard changing size while open (emoji panel, suggestions bar).
+      Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidChangeFrame', (e) => {
+        if (Keyboard.isVisible()) apply(e.endCoordinates.height);
+      }),
+      Keyboard.addListener(hideEvent, () => setKeyboardLift(0)),
+    ];
+    return () => subs.forEach((s) => s.remove());
   }, []);
 
   const load = useCallback(async () => {
@@ -295,7 +292,7 @@ export default function ConversationScreen() {
         ))}
       </ScrollView>
 
-      <View ref={footerRef} style={[styles.footer, keyboardLift > 0 && { marginBottom: keyboardLift }]} collapsable={false}>
+      <View style={[styles.footer, keyboardLift > 0 && { marginBottom: keyboardLift }]}>
         {thread.isClosed && <Text style={[typography.caption, { marginBottom: spacing.xs }]}>{m.closedNote}</Text>}
         {showQuick && (
           <View style={styles.quickPanel}>
