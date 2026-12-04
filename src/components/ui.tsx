@@ -17,7 +17,7 @@ import { Text, TextInput } from '@/components/text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 // Installed via expo-router (its direct dependency); Expo's own docs import
 // header helpers from here the same way.
-import { HeaderShownContext } from '@react-navigation/elements';
+import { HeaderHeightContext, HeaderShownContext } from '@react-navigation/elements';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { appearancePref, colors, elevation, radius, spacing, typography } from '@/theme';
 import { AppearancePref, setAppearancePref } from '@/lib/appearance';
@@ -37,8 +37,15 @@ import { DURATIONS, EASING, useEntrance, usePressScale } from '@/lib/motion';
 export function Screen({
   children,
   edges = ['top', 'bottom'],
+  avoidKeyboard = true,
 }: {
   children: React.ReactNode;
+  /**
+   * Lift the content above the keyboard (default). A screen with its own
+   * keyboard handling (the message thread's composer) turns it off, so the
+   * two don't add up.
+   */
+  avoidKeyboard?: boolean;
   /**
    * Which safe-area edges this screen consumes. Defaults to both.
    *
@@ -59,11 +66,23 @@ export function Screen({
   // the extra gap visible under every screen title.
   const headerShown = useContext(HeaderShownContext);
   const effectiveEdges = headerShown ? edges.filter((e) => e !== 'top') : edges;
+  // The header sits above this view: the keyboard maths must count it, or
+  // the bottom of a form stays under the keyboard by the header's height.
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
   return (
     <SafeAreaView style={styles.screen} edges={effectiveEdges}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        {children}
-      </KeyboardAvoidingView>
+      {avoidKeyboard ? (
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          // iPhone only: some Android phones still shrink the window themselves.
+          keyboardVerticalOffset={Platform.OS === 'ios' && headerShown ? headerHeight : 0}
+        >
+          {children}
+        </KeyboardAvoidingView>
+      ) : (
+        <View style={{ flex: 1 }}>{children}</View>
+      )}
     </SafeAreaView>
   );
 }

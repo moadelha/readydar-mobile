@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   StyleSheet,
@@ -8,6 +8,8 @@ import {
   Alert,
   Linking,
   ActivityIndicator,
+  Keyboard,
+  Platform,
 } from 'react-native';
 import { Text, TextInput } from '@/components/text';
 import { useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
@@ -52,6 +54,44 @@ export default function ConversationScreen() {
   const [showQuick, setShowQuick] = useState(false);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
+  /**
+   * The keyboard and the composer. The usual KeyboardAvoidingView misses
+   * here: on iPhone it doesn't count the header above it, and on Android the
+   * app draws edge to edge, so the window no longer shrinks for the keyboard.
+   * Instead, when the keyboard opens, the composer is measured where it sits
+   * on screen and lifted by exactly the part the keyboard covers — whatever
+   * the phone did on its own (nothing, or resizing the window).
+   */
+  const footerRef = useRef<View>(null);
+  const [keyboardLift, setKeyboardLift] = useState(0);
+  const liftRef = useRef(0);
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const measure = (keyboardTop: number) => {
+      footerRef.current?.measureInWindow((_x, y, _w, h) => {
+        // Where the composer's bottom would be without the current lift.
+        const bottom = y + h + liftRef.current;
+        const lift = Math.max(0, Math.round(bottom - keyboardTop));
+        liftRef.current = lift;
+        setKeyboardLift(lift);
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+      });
+    };
+    const show = Keyboard.addListener(showEvent, (e) => {
+      // Android may resize the window first: measure once it has settled.
+      if (Platform.OS === 'android') setTimeout(() => measure(e.endCoordinates.screenY), 60);
+      else measure(e.endCoordinates.screenY);
+    });
+    const hide = Keyboard.addListener(hideEvent, () => {
+      liftRef.current = 0;
+      setKeyboardLift(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   const load = useCallback(async () => {
     if (!token || !id) return;
@@ -207,7 +247,7 @@ export default function ConversationScreen() {
   }
 
   return (
-    <Screen>
+    <Screen avoidKeyboard={false}>
       <Stack.Screen
         options={{
           headerShown: true,
@@ -255,7 +295,7 @@ export default function ConversationScreen() {
         ))}
       </ScrollView>
 
-      <View style={styles.footer}>
+      <View ref={footerRef} style={[styles.footer, keyboardLift > 0 && { marginBottom: keyboardLift }]} collapsable={false}>
         {thread.isClosed && <Text style={[typography.caption, { marginBottom: spacing.xs }]}>{m.closedNote}</Text>}
         {showQuick && (
           <View style={styles.quickPanel}>
