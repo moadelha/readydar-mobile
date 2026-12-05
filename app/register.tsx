@@ -36,6 +36,7 @@ export default function RegisterScreen() {
     // The API's own rules, checked here so the message names the field.
     if (!firstName.trim() || !lastName.trim()) return setError(s.auth.nameRequired);
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError(s.auth.emailInvalid);
+    if (!/^[+\d][\d\s().-]{6,}$/.test(phone.trim())) return setError(s.auth.phoneInvalid);
     if (password.length < 8 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[\d\W]/.test(password)) {
       return setError(s.auth.passwordRule);
     }
@@ -50,7 +51,7 @@ export default function RegisterScreen() {
         password,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
-        phone: phone.trim() || undefined,
+        phone: phone.trim(),
         country: guessCountry(),
         acceptedTerms,
       });
