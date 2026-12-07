@@ -341,7 +341,7 @@ export default function DeskScreen() {
                 if (id) setChosenProperty(id);
                 setPropertyFilter(id);
               }}
-              extraOptions={[{ value: '__NONE__', label: t.calendarHost.allProperties }]}
+              extraOptions={[{ value: '__NONE__', label: ds.allPlaces }]}
             />
           </View>
         )}

@@ -1,4 +1,5 @@
 import { Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '@/theme';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { TabIcon } from '@/components/ui';
@@ -63,14 +64,20 @@ export default function HostTabsLayout() {
     />
   );
 
+  // A little more room than the default 49pt: Arabic labels are taller and
+  // were cut at the bottom (phones with buttons instead of a gesture bar
+  // have no bottom inset to spare).
+  const insets = useSafeAreaInsets();
+  const tabPad = insets.bottom || 6;
+
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.inkMuted,
-        tabBarStyle: { backgroundColor: colors.white, borderTopColor: colors.border, elevation: 0, shadowOpacity: 0 },
-        tabBarLabelStyle: { fontFamily: fonts[lang === 'AR' ? 'arabic' : 'latin'][500], fontSize: 11 },
+        tabBarStyle: { backgroundColor: colors.white, borderTopColor: colors.border, elevation: 0, shadowOpacity: 0, height: 56 + tabPad, paddingBottom: tabPad, paddingTop: 4 },
+        tabBarLabelStyle: { fontFamily: fonts[lang === 'AR' ? 'arabic' : 'latin'][500], fontSize: 11, lineHeight: lang === 'AR' ? 18 : 14 },
       }}
     >
       {/*
