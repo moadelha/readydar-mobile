@@ -5,6 +5,7 @@ import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
 import { Screen, ErrorBanner, SkeletonListItem } from '@/components/ui';
+import { setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CalendarEvent, HousekeepingBoard, Property, resolveCheckInUrl } from '@/lib/api';
@@ -326,7 +327,7 @@ export default function DeskScreen() {
         )}
 
         <View style={styles.quickRow}>
-          <QuickAction icon="person-add-outline" label={ds.newStay} onPress={() => router.push('/host/desk/new-stay')} />
+          <QuickAction icon="person-add-outline" label={ds.newStay} onPress={() => router.push({ pathname: '/host/desk/new-stay', params: propertyFilter ? { propertyId: propertyFilter } : {} })} />
           {has('REPORTS') && <QuickAction icon="wallet-outline" label={ds.cash} onPress={() => router.push('/host/cash')} />}
           <QuickAction icon="cafe-outline" label={ds.activities} onPress={() => router.push('/host/activities')} />
         </View>
@@ -336,7 +337,10 @@ export default function DeskScreen() {
             <PropertySelect
               properties={properties}
               value={propertyFilter}
-              onChange={setPropertyFilter}
+              onChange={(id) => {
+                if (id) setChosenProperty(id);
+                setPropertyFilter(id);
+              }}
               extraOptions={[{ value: '__NONE__', label: t.calendarHost.allProperties }]}
             />
           </View>

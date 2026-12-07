@@ -1,4 +1,5 @@
 import { AutoPricingSheet } from '@/components/auto-pricing-sheet';
+import { pickProperty, setChosenProperty } from '@/lib/chosen-property';
 import { useProStrings } from '@/lib/i18n/pro-strings';
 import { useHostAccess } from '@/lib/access';
 import { useCallback, useMemo, useState } from 'react';
@@ -85,7 +86,7 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
       const b = await api.housekeeping.board(session.accessToken);
       const from = start ?? b.today;
       const to = addDaysIso(from, DAYS);
-      const pid = propertyId ?? b.properties[0]?.propertyId ?? null;
+      const pid = await pickProperty(b.properties, (x) => x.propertyId, (x) => x.propertyName, propertyId);
       const property = b.properties.find((x) => x.propertyId === pid);
       const [g, cal, priced] = await Promise.all([
         api.roomUnits.grid(from, to, session.accessToken),
@@ -110,7 +111,7 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
       const cur = priced.find(Boolean)?.[1].currency;
       if (cur) setCurrency(cur);
       if (!start) setStart(from);
-      if (!propertyId && pid) setPropertyId(pid);
+      if (pid !== propertyId) setPropertyId(pid);
       // The hostel plan includes automatic pricing; reading it needs Reports.
       if (pid && has('REPORTS')) {
         api.autoPricing.get(pid, session.accessToken).then(
@@ -392,6 +393,7 @@ export function BedPlan({ asTab = false }: { asTab?: boolean }) {
               value={propertyId}
               onChange={(id) => {
                 if (!id) return;
+                setChosenProperty(id);
                 setPropertyId(id);
                 setGrid(null);
               }}

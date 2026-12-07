@@ -4,6 +4,7 @@ import { Stack, useFocusEffect } from 'expo-router';
 import { Text } from '@/components/text';
 import { Screen, TextField, Chip, ErrorBanner, SkeletonListItem } from '@/components/ui';
 import { Button } from '@/components/Button';
+import { pickProperty, setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { AmountLine } from '@/components/desk-ui';
 import { useAuth, ApiError } from '@/lib/auth-context';
@@ -57,8 +58,8 @@ export default function CashScreen() {
     try {
       const list = properties.length ? properties : await api.properties.listMine(session.accessToken);
       if (!properties.length) setProperties(list);
-      const id = propertyId ?? list[0]?.id ?? null;
-      if (!propertyId && id) setPropertyId(id);
+      const id = await pickProperty(list, (p) => p.id, (p) => p.name, propertyId);
+      if (id !== propertyId) setPropertyId(id);
       if (id) setStatus(await api.cashDesk.status(id, session.accessToken));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : s.cashError);
@@ -174,6 +175,7 @@ export default function CashScreen() {
               value={propertyId}
               onChange={(id) => {
                 if (!id) return;
+                setChosenProperty(id);
                 setPropertyId(id);
                 setStatus(null);
               }}

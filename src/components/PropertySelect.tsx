@@ -7,6 +7,7 @@ import { Chip } from './ui';
 import { propertyCoverUrl, type Property } from '@/lib/api';
 import { PropertyThumb } from './host-ui';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
+import { byName } from '@/lib/chosen-property';
 
 /** A pinned option shown above the property list (e.g. "All properties", "General"). */
 export interface PropertySelectExtraOption {
@@ -46,12 +47,15 @@ function labelFor(value: string | null, properties: Property[], extraOptions: Pr
  */
 export function PropertySelect({
   label,
-  properties,
   value,
   onChange,
   extraOptions = [],
   chipThreshold = 6,
+  properties: given,
 }: PropertySelectProps) {
+  // The same order on every screen (the API and the hostel board each sort
+  // their own way): by name.
+  const properties = useMemo(() => byName(given, (p) => p.name), [given]);
   const { select: s, a11y } = useSetupStrings();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');

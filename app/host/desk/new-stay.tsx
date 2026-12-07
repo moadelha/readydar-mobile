@@ -6,6 +6,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
 import { Screen, TextField, Chip, SegmentedControl, ErrorBanner } from '@/components/ui';
 import { Button } from '@/components/Button';
+import { pickProperty, setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { Stepper, DayChips } from '@/components/desk-ui';
 import { useAuth, ApiError } from '@/lib/auth-context';
@@ -58,9 +59,10 @@ export default function NewStayScreen() {
     if (!session) return;
     api.housekeeping
       .board(session.accessToken)
-      .then((b) => {
+      .then(async (b) => {
+        const chosen = params.propertyId ?? (await pickProperty(b.properties, (p) => p.propertyId, (p) => p.propertyName));
         setBoard(b);
-        setPropertyId((id) => id ?? b.properties[0]?.propertyId ?? null);
+        setPropertyId(chosen);
         if (params.date && params.date > b.today) {
           setWhen('later');
           setDay(params.date);
@@ -183,7 +185,12 @@ export default function NewStayScreen() {
             <PropertySelect
               properties={board.properties.map((p) => ({ id: p.propertyId, name: p.propertyName })) as any}
               value={propertyId}
-              onChange={(id) => id && setPropertyId(id)}
+              onChange={(id) => {
+                if (!id) return;
+                setChosenProperty(id);
+                setPropertyId(id);
+                setRoomTypeId(null);
+              }}
             />
           </View>
         )}

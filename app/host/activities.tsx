@@ -5,6 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
 import { Screen, ErrorBanner, SkeletonListItem, TextField, Checkbox } from '@/components/ui';
 import { Button } from '@/components/Button';
+import { pickProperty, setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { DayChips } from '@/components/desk-ui';
 import { useAuth, ApiError } from '@/lib/auth-context';
@@ -56,9 +57,9 @@ export default function ActivitiesScreen() {
     try {
       const list = properties.length ? properties : await api.properties.listMine(session.accessToken);
       if (!properties.length) setProperties(list);
-      const id = propertyId ?? list[0]?.id;
+      const id = await pickProperty(list, (p) => p.id, (p) => p.name, propertyId);
       if (!id) return;
-      if (!propertyId) setPropertyId(id);
+      if (id !== propertyId) setPropertyId(id);
       const d = await api.hostelOffers.day(id, date ?? undefined, session.accessToken);
       setDay(d);
       setToday(d.today);
@@ -229,6 +230,7 @@ export default function ActivitiesScreen() {
               value={propertyId}
               onChange={(id) => {
                 if (!id) return;
+                setChosenProperty(id);
                 setPropertyId(id);
                 setDay(null);
               }}

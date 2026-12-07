@@ -199,7 +199,7 @@ export default function HousekeepingScreen() {
                               accessibilityRole="button"
                             >
                               <View style={styles.titleRow}>
-                                <Text style={styles.unitName} numberOfLines={1}>
+                                <Text style={styles.unitName} numberOfLines={2}>
                                   {label}
                                 </Text>
                                 <View style={[styles.pill, { backgroundColor: tone.bg }]}>
@@ -323,7 +323,7 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, minHeight: 60 },
   rowMain: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center' },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm, rowGap: 4 },
   unitName: { fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink, flexShrink: 1 },
   pill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm },
   pillText: { fontSize: 12, fontWeight: '600' },
