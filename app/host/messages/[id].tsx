@@ -134,6 +134,11 @@ export default function ConversationScreen() {
     if (!token || !id) return;
     let result: ImagePicker.ImagePickerResult;
     try {
+      // iOS never asks for the camera by itself: without this the camera just fails.
+      if (source === 'camera' && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
+        Alert.alert(m.photoAccessTitle, m.photoAccessBody);
+        return;
+      }
       result =
         source === 'camera'
           ? await ImagePicker.launchCameraAsync({ quality: 0.7 })

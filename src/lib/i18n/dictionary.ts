@@ -237,6 +237,9 @@ export interface Dict {
     nameAreaBody: string;
     locationNeededTitle: string;
     locationNeededBody: string;
+    cameraNeededTitle: string;
+    cameraNeededBody: string;
+    openSettings: string;
     clockDriftWarning: string;
     uploadError: string;
     removeTitle: string;
@@ -909,6 +912,9 @@ export const en: Dict = {
     locationNeededTitle: 'Location needed',
     locationNeededBody:
       'This report needs your location to verify the photo was taken at the property. Enable location access and try again.',
+    cameraNeededTitle: 'Camera needed',
+    cameraNeededBody: 'Allow ReadyDar to use the camera to take the report photos. You can turn it on in Settings.',
+    openSettings: 'Open Settings',
     clockDriftWarning: "This photo's device clock looks off — you may want to retake it.",
     uploadError: 'Could not upload this photo.',
     removeTitle: 'Remove this photo?',
@@ -1578,6 +1584,9 @@ export const fr: Dict = {
     locationNeededTitle: 'Localisation requise',
     locationNeededBody:
       'Ce rapport a besoin de votre position pour vérifier que la photo a été prise dans le logement. Activez la localisation et réessayez.',
+    cameraNeededTitle: 'Appareil photo requis',
+    cameraNeededBody: "Autorisez ReadyDar à utiliser l'appareil photo pour prendre les photos du rapport. Vous pouvez l'activer dans Réglages.",
+    openSettings: 'Ouvrir les Réglages',
     clockDriftWarning: "L'horloge de l'appareil semble décalée sur cette photo — vous devriez peut-être la reprendre.",
     uploadError: "Impossible d'envoyer cette photo.",
     removeTitle: 'Supprimer cette photo ?',
@@ -2268,6 +2277,9 @@ export const ar: Dict = {
     locationNeededTitle: 'مطلوب تحديد الموقع',
     locationNeededBody:
       'يحتاج هذا التقرير إلى موقعك للتأكد من أن الصورة التُقطت داخل العقار. فعّل الوصول إلى الموقع وحاول مرة أخرى.',
+    cameraNeededTitle: 'الكاميرا مطلوبة',
+    cameraNeededBody: 'اسمح لـ ReadyDar باستخدام الكاميرا لالتقاط صور التقرير. يمكنك تفعيلها من الإعدادات.',
+    openSettings: 'فتح الإعدادات',
     clockDriftWarning: 'يبدو أن ساعة الجهاز غير مضبوطة في هذه الصورة — قد ترغب في إعادة التقاطها.',
     uploadError: 'تعذّر رفع هذه الصورة.',
     removeTitle: 'حذف هذه الصورة؟',

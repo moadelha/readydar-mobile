@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
-import { View, StyleSheet, ScrollView, Image, Pressable, Alert, Share, PixelRatio, useWindowDimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, Image, Pressable, Alert, Share, PixelRatio, useWindowDimensions, Linking } from 'react-native';
 import { Text } from '@/components/text';
 import { useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
@@ -341,6 +341,17 @@ export default function CleaningReportDetailScreen() {
    * waited until the burst ended, or never went. One burst is one area, so
    * one position serves all its photos.
    */
+  /** Asks for the camera once; when it was refused before, points to Settings. */
+  async function cameraAllowed(): Promise<boolean> {
+    const perm = await ImagePicker.requestCameraPermissionsAsync().catch(() => null);
+    if (perm?.granted) return true;
+    Alert.alert(t.cleaningReports.cameraNeededTitle, t.cleaningReports.cameraNeededBody, [
+      { text: t.cleaningReports.cancel, style: 'cancel' },
+      { text: t.cleaningReports.openSettings, onPress: () => Linking.openSettings() },
+    ]);
+    return false;
+  }
+
   async function startBurst(section: string) {
     if (!session || !report || startingBurst) return;
     if (!section) {
@@ -352,7 +363,9 @@ export default function CleaningReportDetailScreen() {
     let fix: Fix | null = null;
     try {
       // Asked up front (not after the first shot) so the burst isn't
-      // interrupted by a permission dialog between photos.
+      // interrupted by a permission dialog between photos. iOS never asks
+      // for the camera by itself: launchCameraAsync just fails without it.
+      if (!(await cameraAllowed())) return;
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
         Alert.alert(t.cleaningReports.locationNeededTitle, t.cleaningReports.locationNeededBody);
@@ -369,8 +382,18 @@ export default function CleaningReportDetailScreen() {
     }
     await AsyncStorage.setItem(burstKey(report.id), JSON.stringify({ section, fix })).catch(() => {});
     while (true) {
-      // 0.5: about half the bytes of 0.7, still sharp enough to show damage.
-      const result = await ImagePicker.launchCameraAsync({ quality: 0.5 });
+      let result: ImagePicker.ImagePickerResult;
+      try {
+        // 0.5: about half the bytes of 0.7, still sharp enough to show damage.
+        result = await ImagePicker.launchCameraAsync({ quality: 0.5 });
+      } catch {
+        // Camera refused or unavailable: say so instead of doing nothing.
+        Alert.alert(t.cleaningReports.cameraNeededTitle, t.cleaningReports.cameraNeededBody, [
+          { text: t.cleaningReports.cancel, style: 'cancel' },
+          { text: t.cleaningReports.openSettings, onPress: () => Linking.openSettings() },
+        ]);
+        break;
+      }
       if (result.canceled || !result.assets[0]) break;
       enqueue([{ reportId: report.id, section, uri: result.assets[0].uri, capturedAt: new Date().toISOString(), fix }]);
     }
