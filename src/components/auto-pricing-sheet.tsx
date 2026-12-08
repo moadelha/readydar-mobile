@@ -10,6 +10,7 @@ import { api, AutoPricingState } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useProStrings } from '@/lib/i18n/pro-strings';
 import { useHostAccess } from '@/lib/access';
+import { NO_SELLING } from '@/lib/store-rules';
 import { usePlanConsole } from '@/lib/plan-console';
 import { dateLocale } from '@/lib/calendar-visuals';
 import { useToast } from '@/lib/toast';
@@ -152,7 +153,7 @@ export function AutoPricingSheet({
                 </ScrollView>
               )}
               {!onPlan ? (
-                <Text style={typography.body}>{a.proOnly}</Text>
+                <Text style={typography.body}>{NO_SELLING ? a.notIncluded : a.proOnly}</Text>
               ) : !has('REPORTS') ? (
                 <Text style={typography.body}>{a.managersOnly}</Text>
               ) : !state ? (

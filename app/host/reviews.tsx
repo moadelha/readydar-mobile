@@ -8,6 +8,7 @@ import { Screen, LoadingScreen, ErrorBanner, EmptyState } from '@/components/ui'
 import { ReviewCard, TrendChip, TrendText } from '@/components/review-card';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, GuestReview, GuestReviewPropertyOverview, ReviewAiAvailability, resolveThumbnailUrl } from '@/lib/api';
+import { NO_SELLING } from '@/lib/store-rules';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useHostAccess } from '@/lib/access';
 import { useReviewsStrings } from '@/lib/i18n/reviews-strings';
@@ -271,14 +272,19 @@ export default function ReviewsScreen() {
               )}
             </View>
 
-            {/* Plan: AI advice is on the paid plans. */}
-            {ai && !ai.onPlan && (
+            {/* Plan: AI advice is on the paid plans. iPhone: said plainly, nothing to buy (App Store 3.1.1). */}
+            {ai && !ai.onPlan && (NO_SELLING ? (
+              <View style={styles.planCard}>
+                <Ionicons name="sparkles-outline" size={18} color={colors.green500} />
+                <Text style={[typography.bodyMuted, { flex: 1 }]}>{s.notIncluded}</Text>
+              </View>
+            ) : (
               <Pressable onPress={() => router.push('/host/plan')} style={styles.planCard} accessibilityRole="button">
                 <Ionicons name="sparkles-outline" size={18} color={colors.green500} />
                 <Text style={[typography.bodyMuted, { flex: 1 }]}>{s.notOnPlan}</Text>
                 <Text style={styles.link}>{s.seePlans}</Text>
               </Pressable>
-            )}
+            ))}
 
             {topIssues.length > 0 && (
               <View style={styles.section}>

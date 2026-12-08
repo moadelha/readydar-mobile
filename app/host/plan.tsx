@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react';
 import { View, StyleSheet, ScrollView, Pressable, Linking, Platform } from 'react-native';
 import { Text } from '@/components/text';
-import { Stack, useFocusEffect } from 'expo-router';
+import { Redirect, Stack, useFocusEffect } from 'expo-router';
+import { NO_SELLING } from '@/lib/store-rules';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, Card, LoadingScreen, ErrorBanner, StatusBadge } from '@/components/ui';
 import { colors, spacing, typography, radius } from '@/theme';
@@ -24,7 +25,13 @@ const CHANNEX_LIVE = process.env.EXPO_PUBLIC_CHANNEX_ENABLED === 'true';
 const NEEDS_CHANNEX: PlanFeature[] = ['inbox', 'priceEditor'];
 const FEATURE_ORDER: PlanFeature[] = ['cleaningReports', 'ttlock', 'inbox', 'priceEditor', 'aiReviewAnalysis', 'aiReplies', 'dynamicPricing', 'ownerPortal'];
 
-export default function PlanScreen() {
+/** iPhone: no plan screen at all (App Store 3.1.1 / 3.1.3(f): nothing sold, no trial or upgrade talk). */
+export default function PlanRoute() {
+  if (NO_SELLING) return <Redirect href="/(host-tabs)/more" />;
+  return <PlanScreen />;
+}
+
+function PlanScreen() {
   const { session } = useAuth();
   const s = usePlanStrings();
   const { lang } = useLanguage();

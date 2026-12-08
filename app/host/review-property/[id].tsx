@@ -9,6 +9,7 @@ import { Button } from '@/components/Button';
 import { ReviewCard, TrendChip } from '@/components/review-card';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, GuestReview, GuestReviewPropertyOverview, ReviewInsightState, ReviewTranslation, resolveThumbnailUrl } from '@/lib/api';
+import { NO_SELLING } from '@/lib/store-rules';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useHostAccess } from '@/lib/access';
 import { useReviewsStrings } from '@/lib/i18n/reviews-strings';
@@ -268,13 +269,20 @@ export default function ReviewPropertyScreen() {
 
           {/* The AI analysis, as far as the plan allows. */}
           {!onPlan ? (
-            state && (
+            state &&
+            (NO_SELLING ? (
+              // iPhone: said plainly, nothing to buy (App Store 3.1.1).
+              <View style={styles.planCard}>
+                <Ionicons name="sparkles-outline" size={18} color={colors.green500} />
+                <Text style={[typography.bodyMuted, { flex: 1 }]}>{s.notIncluded}</Text>
+              </View>
+            ) : (
               <Pressable onPress={() => router.push('/host/plan')} style={styles.planCard} accessibilityRole="button">
                 <Ionicons name="sparkles-outline" size={18} color={colors.green500} />
                 <Text style={[typography.bodyMuted, { flex: 1 }]}>{s.notOnPlan}</Text>
                 <Text style={styles.link}>{s.seePlans}</Text>
               </Pressable>
-            )
+            ))
           ) : (
             <View style={styles.section}>
               <View style={styles.sectionHead}>

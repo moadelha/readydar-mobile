@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
+import { storeSafeMessage } from './store-rules';
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ??
@@ -234,7 +235,8 @@ async function request<T>(path: string, options: RequestOptions = {}, isRetry = 
 
   if (!res.ok) {
     const message = data?.message ?? res.statusText ?? 'Something went wrong';
-    throw new ApiError(res.status, Array.isArray(message) ? message.join(', ') : message, typeof data?.code === 'string' ? data.code : undefined);
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+    throw new ApiError(res.status, storeSafeMessage(Array.isArray(message) ? message.join(', ') : message, code), code);
   }
 
   return data as T;
@@ -290,7 +292,8 @@ async function requestForm<T>(
 
   if (!res.ok) {
     const message = data?.message ?? res.statusText ?? 'Something went wrong';
-    throw new ApiError(res.status, Array.isArray(message) ? message.join(', ') : message, typeof data?.code === 'string' ? data.code : undefined);
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+    throw new ApiError(res.status, storeSafeMessage(Array.isArray(message) ? message.join(', ') : message, code), code);
   }
 
   return data as T;
