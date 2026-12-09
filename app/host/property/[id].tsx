@@ -1351,7 +1351,6 @@ const styles = StyleSheet.create({
   actionItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md },
   actionDivider: { borderTopWidth: 1, borderTopColor: colors.border },
   actionLabel: { flex: 1, fontSize: 15, color: colors.ink, fontWeight: '500' },
-  sectionTitle: { ...typography.h3, marginTop: spacing.lg, marginBottom: spacing.sm },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',

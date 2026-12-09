@@ -414,8 +414,8 @@ function HostDashboardScreen() {
     return items.sort((a, b) =>
       a.turnover === b.turnover ? a.propertyName.localeCompare(b.propertyName) : a.turnover ? -1 : 1,
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [propertyById]);
+    // `t` too: the location line is in the app's language.
+  }, [propertyById, t]);
   const tomorrowCheckouts = useMemo(() => checkoutsOn(tomorrowEvents, 'tomorrow'), [checkoutsOn, tomorrowEvents]);
   /** Guests leaving today, same way: the "Today" side of the checkouts switch. */
   const todayCheckouts = useMemo(() => checkoutsOn(todayEvents, 'today'), [checkoutsOn, todayEvents]);

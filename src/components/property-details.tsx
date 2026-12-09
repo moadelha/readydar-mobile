@@ -178,15 +178,18 @@ function Row({
   );
 }
 
-/** Android draws edge to edge, so the window doesn't shrink for the keyboard: lift the sheet by hand. */
+/**
+ * iPhone: a Modal doesn't move for the keyboard, so the sheet is lifted by
+ * hand. Android: React Native opens Modals with "adjust resize", so the
+ * system already moves it; lifting there too left it floating mid-screen.
+ */
 function useKeyboardLift() {
   const [lift, setLift] = useState(0);
   useEffect(() => {
-    const show = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hide = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    if (Platform.OS !== 'ios') return;
     const subs = [
-      Keyboard.addListener(show, (e) => setLift(Math.round(e.endCoordinates.height))),
-      Keyboard.addListener(hide, () => setLift(0)),
+      Keyboard.addListener('keyboardWillShow', (e) => setLift(Math.round(e.endCoordinates.height))),
+      Keyboard.addListener('keyboardWillHide', () => setLift(0)),
     ];
     return () => subs.forEach((s) => s.remove());
   }, []);
@@ -241,7 +244,7 @@ function EditSheet({
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         <View
-          style={[styles.sheet, { paddingBottom: spacing.lg + (lift > 0 ? (Platform.OS === 'ios' ? lift : lift + spacing.sm) : insets.bottom) }]}
+          style={[styles.sheet, { paddingBottom: spacing.lg + (lift > 0 ? lift : insets.bottom) }]}
           onStartShouldSetResponder={() => true}
         >
           <View style={styles.grab} />
