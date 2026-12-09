@@ -38,6 +38,7 @@ import { PROPERTY_STATUS_TONE, PropertyStatus } from '@/lib/status';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { useHostAccess } from '@/lib/access';
+import { PropertyDetails } from '@/components/property-details';
 import { ChannelMark } from '@/components/channel-mark';
 import * as ImagePicker from 'expo-image-picker';
 
@@ -1181,80 +1182,41 @@ export default function PropertyDetailScreen() {
 
         {tab === 'info' && (
         <>
-        {(property.checkInTime || property.checkOutTime) && (
-          <>
-            <Text style={styles.sectionTitle}>{t.propertyDetail.checkInOutTitle}</Text>
-            <Card>
-              <Text style={typography.body}>
-                {t.propertyDetail.checkInOutLine(property.checkInTime ?? '—', property.checkOutTime ?? '—')}
-              </Text>
-            </Card>
-          </>
-        )}
-
-        {(property.gateCode || property.doorAccessCode || property.apartmentNumber || property.accessInstructions) && (
-          <>
-            <Text style={styles.sectionTitle}>{t.propertyDetail.accessDetailsTitle}</Text>
-            <Card>
-              {property.apartmentNumber && <Text style={styles.detailLine}>{t.propertyDetail.unitApartment(property.apartmentNumber)}</Text>}
-              {property.gateCode && <Text style={styles.detailLine}>{t.propertyDetail.gateCode(property.gateCode)}</Text>}
-              {property.doorAccessCode && <Text style={styles.detailLine}>{t.propertyDetail.doorCode(property.doorAccessCode)}</Text>}
-              {property.accessInstructions && (
-                <Text style={[typography.bodyMuted, { marginTop: spacing.xs }]}>{property.accessInstructions}</Text>
-              )}
-            </Card>
-          </>
-        )}
-
-        {property.wifiInfo && (
-          <>
-            <Text style={styles.sectionTitle}>{t.propertyDetail.wifiTitle}</Text>
-            <Card>
-              <Text style={typography.body}>{property.wifiInfo}</Text>
-            </Card>
-          </>
-        )}
-
-        {property.houseRules && (
-          <>
-            <Text style={styles.sectionTitle}>{t.propertyDetail.houseRulesTitle}</Text>
-            <Card>
-              <Text style={typography.body}>{property.houseRules}</Text>
-            </Card>
-          </>
-        )}
-
-        {(doorPhotos.length > 0 || isManager) && (
-          <>
-            <Text style={styles.sectionTitle}>{t.propertyDetail.doorPhotosTitle}</Text>
-            {doorPhotos.length === 0 && (
-              <Text style={[typography.bodyMuted, { marginBottom: spacing.sm }]}>{t.propertyDetail.doorPhotosEmpty}</Text>
-            )}
-            <View style={styles.photoGrid}>
-              {doorPhotos.map((p) => (
-                <DoorPhotoThumb
-                  key={p.id}
-                  uri={resolveThumbnailUrl(p.url, 170)}
-                  onPress={() => setViewerUrl(resolveUploadUrl(p.url))}
-                  onLongPress={isManager ? () => confirmDeleteDoorPhoto(p.id) : undefined}
-                />
-              ))}
-              {isManager && (
-                <Pressable
-                  onPress={() => handleAddPhoto('door')}
-                  disabled={photoBusy !== null}
-                  style={({ pressed }) => [styles.photo, styles.addPhotoTile, pressed && { backgroundColor: colors.surface2 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={t.propertyDetail.addPhoto}
-                >
-                  <Ionicons name={photoBusy === 'door' ? 'hourglass-outline' : 'add'} size={22} color={colors.inkMuted} />
-                  <Text style={styles.addPhotoText}>{t.propertyDetail.addPhoto}</Text>
-                </Pressable>
-              )}
-            </View>
-            {isManager && doorPhotos.length > 0 && <Text style={[typography.caption, { marginTop: spacing.xs }]}>{t.propertyDetail.doorPhotosHint}</Text>}
-          </>
-        )}
+        <PropertyDetails
+          property={property}
+          canEdit={isManager}
+          token={session?.accessToken ?? ''}
+          doorPhotoCount={doorPhotos.length}
+          roomsLine={t.propertiesList.bedBathGuests(property.bedrooms, property.bathrooms, property.maxGuests)}
+          onSaved={(p) => setProperty(p)}
+          doorPhotos={
+            <>
+                <View style={styles.photoGrid}>
+                  {doorPhotos.map((p) => (
+                    <DoorPhotoThumb
+                      key={p.id}
+                      uri={resolveThumbnailUrl(p.url, 170)}
+                      onPress={() => setViewerUrl(resolveUploadUrl(p.url))}
+                      onLongPress={isManager ? () => confirmDeleteDoorPhoto(p.id) : undefined}
+                    />
+                  ))}
+                  {isManager && (
+                    <Pressable
+                      onPress={() => handleAddPhoto('door')}
+                      disabled={photoBusy !== null}
+                      style={({ pressed }) => [styles.photo, styles.addPhotoTile, pressed && { backgroundColor: colors.surface2 }]}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.propertyDetail.addPhoto}
+                    >
+                      <Ionicons name={photoBusy === 'door' ? 'hourglass-outline' : 'add'} size={22} color={colors.inkMuted} />
+                      <Text style={styles.addPhotoText}>{t.propertyDetail.addPhoto}</Text>
+                    </Pressable>
+                  )}
+                </View>
+                {isManager && doorPhotos.length > 0 && <Text style={[typography.caption, { marginTop: spacing.xs }]}>{t.propertyDetail.doorPhotosHint}</Text>}
+            </>
+          }
+        />
 
         {isManager && (
         <Button

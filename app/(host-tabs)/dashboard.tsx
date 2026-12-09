@@ -56,6 +56,7 @@ import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { TimeRequestRow, shiftTime, timeSlots } from '@/components/time-request';
 import { formatClock } from '@/lib/dates';
+import { useCheckoutStrings } from '@/lib/i18n/checkout-strings';
 import type { Lang } from '@/lib/i18n/language-context';
 
 /**
@@ -419,6 +420,35 @@ function HostDashboardScreen() {
   /** Guests leaving today, same way: the "Today" side of the checkouts switch. */
   const todayCheckouts = useMemo(() => checkoutsOn(todayEvents, 'today'), [checkoutsOn, todayEvents]);
   const shownCheckouts = checkoutDay === 'today' ? todayCheckouts : tomorrowCheckouts;
+  const co = useCheckoutStrings();
+  /** What makes a checkout tight: another guest the same day, or a guest leaving late. */
+  const alertsOf = (list: TomorrowCheckout[]) => ({
+    turnovers: list.filter((c) => c.turnover).length,
+    lates: list.filter((c) => c.event.lateCheckOutRequested).length,
+  });
+  const shownAlerts = alertsOf(shownCheckouts);
+  /** Same-day turnover with its window, late checkout and an early next guest, under the name. */
+  function checkoutTags(item: TomorrowCheckout) {
+    const property = propertyById[item.propertyId];
+    const tags: { label: string; tone: 'danger' | 'accent' | 'primary'; icon: 'flash' | 'time-outline' | 'log-out-outline' }[] = [];
+    // When they leave first (the late time when there is one), then what makes it tight.
+    const late = item.event.lateCheckOutRequested;
+    const out = late && item.event.lateCheckOutTime ? formatClock(item.event.lateCheckOutTime, lang) : checkOutTimeLabel(property, lang);
+    tags.push({ label: out ? co.outAt(out) : t.dashboardHost.checkoutTag, tone: late ? 'accent' : 'primary', icon: 'log-out-outline' });
+    if (item.turnover) {
+      const early = !!item.incomingEvent?.earlyCheckInRequested && !!item.incomingEvent.earlyCheckInTime;
+      const inn = early ? formatClock(item.incomingEvent!.earlyCheckInTime!, lang) : checkInTimeLabel(property, lang);
+      tags.push({
+        label: inn ? `${t.dashboardHost.sameDayTurnover} · ${early ? co.nextInEarly(inn) : co.nextIn(inn)}` : t.dashboardHost.sameDayTurnover,
+        tone: 'danger',
+        icon: 'flash',
+      });
+    }
+    if (item.event.lateCheckOutRequested) {
+      tags.push({ label: co.lateOut(item.event.lateCheckOutTime ? formatClock(item.event.lateCheckOutTime, lang) : null), tone: 'accent', icon: 'time-outline' });
+    }
+    return tags;
+  }
 
 
   /** Guests arriving today, for the summary at the top — one per stay, blocks excluded. */
@@ -922,14 +952,36 @@ function HostDashboardScreen() {
                       accessibilityRole="tab"
                       accessibilityState={{ selected: on }}
                     >
-                      <Text style={[styles.dayToggleText, on && styles.dayToggleTextOn]}>
-                        {(d === 'today' ? t.relativeDate.today : t.relativeDate.tomorrow) + ` · ${n}`}
-                      </Text>
+                      <View style={styles.dayToggleInner}>
+                        <Text style={[styles.dayToggleText, on && styles.dayToggleTextOn]}>
+                          {(d === 'today' ? t.relativeDate.today : t.relativeDate.tomorrow) + ` · ${n}`}
+                        </Text>
+                        {(() => {
+                          const a = alertsOf(d === 'today' ? todayCheckouts : tomorrowCheckouts);
+                          return a.turnovers + a.lates > 0 ? <View style={[styles.alertDot, a.turnovers === 0 && { backgroundColor: colors.accent }]} /> : null;
+                        })()}
+                      </View>
                     </Pressable>
                   );
                 })}
               </View>
             </Reveal>
+
+            {shownAlerts.turnovers + shownAlerts.lates > 0 && (
+              <View style={[styles.alertBanner, shownAlerts.turnovers === 0 && styles.alertBannerLate]} accessibilityRole="alert">
+                <Ionicons name={shownAlerts.turnovers ? 'flash' : 'time-outline'} size={18} color={shownAlerts.turnovers ? colors.danger : colors.warning} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.alertTitle}>
+                    {(checkoutDay === 'today' ? co.alertToday : co.alertTomorrow) +
+                      ': ' +
+                      [shownAlerts.turnovers ? co.turnovers(shownAlerts.turnovers) : null, shownAlerts.lates ? co.lates(shownAlerts.lates) : null]
+                        .filter(Boolean)
+                        .join(' · ')}
+                  </Text>
+                  <Text style={typography.caption}>{co.alertHint}</Text>
+                </View>
+              </View>
+            )}
 
             {shownCheckouts.length === 0 ? (
               <View style={styles.emptyLine}>
@@ -943,12 +995,7 @@ function HostDashboardScreen() {
                     photoUrl={item.photoUrl}
                     title={item.propertyName}
                     subtitle={item.location}
-                    tags={
-                      item.turnover
-                        ? [{ label: t.dashboardHost.sameDayTurnover, tone: 'danger', icon: 'flash' }]
-                        : undefined
-                    }
-                    right={<StatusTag label={t.dashboardHost.checkoutTag} tone="primary" icon="log-out-outline" />}
+                    tags={checkoutTags(item)}
                     onPress={() => setOpenCheckout(item)}
                   />
                 </Reveal>
@@ -1564,6 +1611,11 @@ const styles = StyleSheet.create({
   dayToggleItem: { minHeight: 36, paddingHorizontal: spacing.md, borderRadius: radius.sm, justifyContent: 'center' },
   dayToggleItemOn: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border },
   dayToggleText: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
+  dayToggleInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  alertDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.danger },
+  alertBanner: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.dangerBg, marginBottom: spacing.sm },
+  alertBannerLate: { backgroundColor: colors.warningBg },
+  alertTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
   dayToggleTextOn: { color: colors.ink, fontWeight: '600' },
   linkActions: { alignItems: 'flex-end', gap: 6 },
   linkButton: {

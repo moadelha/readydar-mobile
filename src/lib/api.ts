@@ -634,6 +634,11 @@ export interface CreateCheckInLinkPayload {
   nightlyRate?: number;
 }
 
+/** PATCH /properties/:id/details */
+export type PropertyDetailsPayload = Partial<
+  Record<'checkInTime' | 'checkOutTime' | 'googleMapsUrl' | 'apartmentNumber' | 'floor' | 'gateCode' | 'doorAccessCode' | 'accessInstructions' | 'wifiInfo' | 'houseRules', string>
+>;
+
 /** A submitted online check-in awaiting (or ready for) its WhatsApp welcome/access-info message. */
 export interface PendingWelcomeItem {
   id: string;
@@ -1689,6 +1694,9 @@ export const api = {
       payload: { automationMode: AutomationMode; defaultCleaningContactId?: string | null; defaultServiceType?: string },
       token: string,
     ) => request<Property>(`/properties/${propertyId}/automation`, { method: 'PATCH', body: payload, token }),
+    /** Details tab: what guests get about the place. Only the fields sent change; '' clears one. */
+    setDetails: (propertyId: string, payload: PropertyDetailsPayload, token: string) =>
+      request<Property>(`/properties/${propertyId}/details`, { method: 'PATCH', body: payload, token }),
     /** Guest welcome/access-info automation + the property's access details (gate code, WiFi, etc). */
     setGuestWelcome: (
       propertyId: string,

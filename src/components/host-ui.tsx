@@ -349,11 +349,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     alignSelf: 'flex-start',
+    // A long tag wraps inside the row instead of running past its edge.
+    maxWidth: '100%',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: radius.sm,
   },
-  tagText: { fontSize: 12, lineHeight: 16, fontWeight: '500' },
+  tagText: { fontSize: 12, lineHeight: 16, fontWeight: '500', flexShrink: 1 },
 
   dropdown: {
     flexDirection: 'row',
@@ -401,7 +403,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  rowText: { flex: 1, gap: 2 },
+  rowText: { flex: 1, minWidth: 0, gap: 2 },
   rowTitle: { ...typography.h3, fontSize: 15, lineHeight: 20 },
   rowSubtitle: { ...typography.bodyMuted, fontSize: 13, lineHeight: 18 },
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, marginTop: 3 },
