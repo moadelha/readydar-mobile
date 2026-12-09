@@ -82,6 +82,8 @@ type TomorrowCheckout = {
   event: CalendarEvent;
   turnover: boolean;
   incomingEvent: CalendarEvent | null;
+  /** Which list it came from: the cleaner reminder is only for tomorrow's. */
+  day: 'today' | 'tomorrow';
 };
 
 /** A pending link has no submitted guest record yet, so the only name available is the hint carried over from the reservation. */
@@ -204,6 +206,8 @@ function HostDashboardScreen() {
   const [openCheckIn, setOpenCheckIn] = useState<PendingCheckIn | null>(null);
   /** The tomorrow's-checkout row whose detail card is open, if any. */
   const [openCheckout, setOpenCheckout] = useState<TomorrowCheckout | null>(null);
+  /** Which checkouts the section shows. Tomorrow by default: that's the one to plan. */
+  const [checkoutDay, setCheckoutDay] = useState<'today' | 'tomorrow'>('tomorrow');
   /**
    * What happens after this checkout, for properties that *aren't* a
    * same-day turnover (those already show their incoming guest inline —
@@ -382,11 +386,11 @@ function HostDashboardScreen() {
    * host see tomorrow's turnaround work today instead of finding out when
    * it's already tomorrow.
    */
-  const tomorrowCheckouts = useMemo<TomorrowCheckout[]>(() => {
-    const tomorrow = addDaysIso(todayIso(), 1);
+  const checkoutsOn = useCallback((events: CalendarEvent[], dayKey: 'today' | 'tomorrow'): TomorrowCheckout[] => {
+    const tomorrow = dayKey === 'today' ? todayIso() : addDaysIso(todayIso(), 1);
     const outEvents: CalendarEvent[] = [];
     const innByProperty = new Map<string, CalendarEvent>();
-    for (const ev of tomorrowEvents) {
+    for (const ev of events) {
       if (ev.kind !== 'GUEST_STAY' || ev.isBlocked) continue;
       if (ev.endDate.slice(0, 10) === tomorrow && ev.endDate !== ev.date) outEvents.push(ev);
       if (ev.date.slice(0, 10) === tomorrow) innByProperty.set(ev.propertyId, ev);
@@ -402,13 +406,19 @@ function HostDashboardScreen() {
         event: ev,
         turnover: !!incoming,
         incomingEvent: incoming,
+        day: dayKey,
       };
     });
     // Same-day turnovers are the tighter, more urgent case — surface those first.
     return items.sort((a, b) =>
       a.turnover === b.turnover ? a.propertyName.localeCompare(b.propertyName) : a.turnover ? -1 : 1,
     );
-  }, [tomorrowEvents, propertyById]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [propertyById]);
+  const tomorrowCheckouts = useMemo(() => checkoutsOn(tomorrowEvents, 'tomorrow'), [checkoutsOn, tomorrowEvents]);
+  /** Guests leaving today, same way: the "Today" side of the checkouts switch. */
+  const todayCheckouts = useMemo(() => checkoutsOn(todayEvents, 'today'), [checkoutsOn, todayEvents]);
+  const shownCheckouts = checkoutDay === 'today' ? todayCheckouts : tomorrowCheckouts;
 
 
   /** Guests arriving today, for the summary at the top — one per stay, blocks excluded. */
@@ -440,7 +450,8 @@ function HostDashboardScreen() {
    * whether tomorrow is booked.
    */
   useEffect(() => {
-    if (!session || !openCheckout) {
+    // GET /turnovers/tomorrow only knows tomorrow's checkouts.
+    if (!session || !openCheckout || openCheckout.day !== 'tomorrow') {
       setReminder(null);
       return;
     }
@@ -477,7 +488,7 @@ function HostDashboardScreen() {
     // Same reasoning as the followUp effect below: openCheckout is rebuilt
     // every render, so key on its stable id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, openCheckout?.propertyId]);
+  }, [session, openCheckout?.propertyId, openCheckout?.day]);
 
   async function handleNotifyCleaner() {
     if (!session || !reminder?.target || reminder.sending) return;
@@ -891,24 +902,43 @@ function HostDashboardScreen() {
             )}
 
             {/* ---------------------------------------------------------- */}
-            {/* Tomorrow's checkouts                                        */}
+            {/* Checkouts: today or tomorrow                                */}
             {/* ---------------------------------------------------------- */}
             <Reveal delay={120}>
               <SectionHeader
                 icon="log-out-outline"
-                title={t.dashboardHost.tomorrowCheckouts}
-                subtitle={t.dashboardHost.tomorrowCheckoutsSubtitle}
+                title={checkoutDay === 'today' ? t.dashboardHost.todayCheckouts : t.dashboardHost.tomorrowCheckouts}
+                subtitle={checkoutDay === 'today' ? t.dashboardHost.todayCheckoutsSubtitle : t.dashboardHost.tomorrowCheckoutsSubtitle}
               />
+              <View style={styles.dayToggle} accessibilityRole="tablist">
+                {(['today', 'tomorrow'] as const).map((d) => {
+                  const on = checkoutDay === d;
+                  const n = d === 'today' ? todayCheckouts.length : tomorrowCheckouts.length;
+                  return (
+                    <Pressable
+                      key={d}
+                      onPress={() => setCheckoutDay(d)}
+                      style={[styles.dayToggleItem, on && styles.dayToggleItemOn]}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <Text style={[styles.dayToggleText, on && styles.dayToggleTextOn]}>
+                        {(d === 'today' ? t.relativeDate.today : t.relativeDate.tomorrow) + ` · ${n}`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </Reveal>
 
-            {tomorrowCheckouts.length === 0 ? (
+            {shownCheckouts.length === 0 ? (
               <View style={styles.emptyLine}>
                 <Ionicons name="checkmark-circle-outline" size={16} color={colors.inkFaint} />
-                <Text style={styles.emptyLineText}>{t.dashboardHost.noCheckoutsTomorrow}</Text>
+                <Text style={styles.emptyLineText}>{checkoutDay === 'today' ? t.dashboardHost.noCheckoutsToday : t.dashboardHost.noCheckoutsTomorrow}</Text>
               </View>
             ) : (
-              tomorrowCheckouts.slice(0, TOMORROW_LIMIT).map((item, index) => (
-                <Reveal key={`${item.propertyId}-${index}`} delay={140 + index * 30}>
+              shownCheckouts.slice(0, TOMORROW_LIMIT).map((item, index) => (
+                <Reveal key={`${checkoutDay}-${item.propertyId}-${index}`} delay={140 + index * 30}>
                   <PropertyRow
                     photoUrl={item.photoUrl}
                     title={item.propertyName}
@@ -925,9 +955,9 @@ function HostDashboardScreen() {
               ))
             )}
 
-            {tomorrowCheckouts.length > TOMORROW_LIMIT && (
+            {shownCheckouts.length > TOMORROW_LIMIT && (
               <Pressable style={styles.moreRow} onPress={() => router.push('/calendar')}>
-                <Text style={styles.moreText}>{t.dashboardHost.moreCheckingOut(tomorrowCheckouts.length - TOMORROW_LIMIT)}</Text>
+                <Text style={styles.moreText}>{t.dashboardHost.moreCheckingOut(shownCheckouts.length - TOMORROW_LIMIT)}</Text>
                 <Ionicons name="chevron-forward" size={15} color={colors.primary} style={rtlFlip} />
               </Pressable>
             )}
@@ -1530,6 +1560,11 @@ const styles = StyleSheet.create({
   quickActionPressed: { backgroundColor: colors.surface2 },
   quickActionLabel: { fontSize: 14, fontWeight: '500', color: colors.ink, flexShrink: 1 },
   filterRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.sm },
+  dayToggle: { flexDirection: 'row', backgroundColor: colors.surface2, borderRadius: radius.md, padding: 3, marginBottom: spacing.sm, alignSelf: 'flex-start' },
+  dayToggleItem: { minHeight: 36, paddingHorizontal: spacing.md, borderRadius: radius.sm, justifyContent: 'center' },
+  dayToggleItemOn: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border },
+  dayToggleText: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
+  dayToggleTextOn: { color: colors.ink, fontWeight: '600' },
   linkActions: { alignItems: 'flex-end', gap: 6 },
   linkButton: {
     flexDirection: 'row',

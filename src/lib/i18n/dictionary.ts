@@ -421,6 +421,9 @@ export interface Dict {
     tomorrowCheckouts: string;
     tomorrowCheckoutsSubtitle: string;
     noCheckoutsTomorrow: string;
+    todayCheckouts: string;
+    todayCheckoutsSubtitle: string;
+    noCheckoutsToday: string;
     sameDayTurnover: string;
     checkoutTag: string;
     moreCheckingOut: (n: number) => string;
@@ -1092,6 +1095,9 @@ export const en: Dict = {
     tomorrowCheckouts: "Tomorrow's checkouts",
     tomorrowCheckoutsSubtitle: 'Guests leaving tomorrow — same-day turnovers are flagged',
     noCheckoutsTomorrow: 'No checkouts scheduled for tomorrow.',
+    todayCheckouts: "Today's checkouts",
+    todayCheckoutsSubtitle: 'Guests leaving today — same-day turnovers are flagged',
+    noCheckoutsToday: 'No checkouts today.',
     sameDayTurnover: 'Same-day turnover',
     checkoutTag: 'Checkout',
     moreCheckingOut: (n) => `${n} more checking out`,
@@ -1764,6 +1770,9 @@ export const fr: Dict = {
     tomorrowCheckouts: 'Départs de demain',
     tomorrowCheckoutsSubtitle: 'Voyageurs partant demain — les rotations le jour même sont signalées',
     noCheckoutsTomorrow: 'Aucun départ prévu demain.',
+    todayCheckouts: "Départs d'aujourd'hui",
+    todayCheckoutsSubtitle: "Voyageurs partant aujourd'hui — les rotations le jour même sont signalées",
+    noCheckoutsToday: "Aucun départ aujourd'hui.",
     sameDayTurnover: 'Rotation le jour même',
     checkoutTag: 'Départ',
     moreCheckingOut: (n) => `${n} départs de plus`,
@@ -2469,6 +2478,9 @@ export const ar: Dict = {
     tomorrowCheckouts: 'مغادرات الغد',
     tomorrowCheckoutsSubtitle: 'ضيوف يغادرون غدًا — يتم تمييز التسليم في نفس اليوم',
     noCheckoutsTomorrow: 'لا توجد مغادرات مجدولة غدًا.',
+    todayCheckouts: 'مغادرات اليوم',
+    todayCheckoutsSubtitle: 'ضيوف يغادرون اليوم — يتم تمييز التسليم في نفس اليوم',
+    noCheckoutsToday: 'لا توجد مغادرات اليوم.',
     sameDayTurnover: 'تسليم في نفس اليوم',
     checkoutTag: 'مغادرة',
     moreCheckingOut: (n) =>
