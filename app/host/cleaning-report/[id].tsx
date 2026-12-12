@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
-import { View, StyleSheet, ScrollView, Image, Pressable, Alert, Share, PixelRatio, useWindowDimensions, Linking } from 'react-native';
+import { View, StyleSheet, ScrollView, Image, Pressable, Alert, Share, PixelRatio, Linking } from 'react-native';
 import { Text } from '@/components/text';
 import { useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
@@ -30,6 +30,9 @@ import { useLanguage } from '@/lib/i18n/language-context';
 import type { Lang } from '@/lib/i18n/language-context';
 import type { Dict } from '@/lib/i18n/dictionary';
 import { formatClock } from '@/lib/dates';
+import { ReportCamera, inAppCameraAvailable } from '@/components/report-camera';
+import { PhotoPager, ReviewSheet, XBadge, thumbOf } from '@/components/report-review';
+import { useReportCameraStrings } from '@/lib/i18n/report-camera-strings';
 
 type RoomIcon = ComponentProps<typeof MaterialCommunityIcons>['name'];
 type Room = { section: string; icon: RoomIcon };
@@ -69,6 +72,8 @@ function checkInTimeLabel(checkInTime: string | null | undefined, lang: Lang): s
  * comfortably on a normal phone width with room for a partial 3rd.
  */
 const PHOTO_SIZE = 150;
+/** A photo in a room card: big enough to spot a bad shot, several to a row. */
+const THUMB = 64;
 
 /** Groups photos by section, preserving the order sections were first added in — mirrors the PDF's own grouping and the web viewer's. */
 function groupBySection(photos: CleaningReportPhoto[]): { section: string; photos: CleaningReportPhoto[] }[] {
@@ -95,7 +100,9 @@ function groupBySection(photos: CleaningReportPhoto[]): { section: string; photo
  */
 type Fix = { latitude: number; longitude: number; accuracy?: number };
 /** A photo taken and waiting to go up, with the area and position of its burst. */
-type Shot = { reportId: string; section: string; uri: string; capturedAt: string; fix: Fix };
+type Shot = { key: string; reportId: string; section: string; uri: string; capturedAt: string; fix: Fix };
+
+const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** Where a burst's area and position are kept while the camera is open (see the recovery effect). */
 const burstKey = (reportId: string) => `darclean_cleaning_burst_${reportId}`;
@@ -134,7 +141,6 @@ export default function CleaningReportDetailScreen() {
   const toast = useToast();
   const { t, lang } = useLanguage();
 
-  const { width: windowWidth } = useWindowDimensions();
   const [report, setReport] = useState<CleaningReport | null>(null);
   const [sectionInput, setSectionInput] = useState('');
   /** The "Other" tile's name field, open or not. */
@@ -158,6 +164,18 @@ export default function CleaningReportDetailScreen() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  const cs = useReportCameraStrings();
+  /** The in-app camera, open on one room with that burst's position. */
+  const [camera, setCamera] = useState<{ section: string; fix: Fix } | null>(null);
+  /** Photos taken since the camera opened, newest last: the corner preview and its ✕. */
+  const [cameraShots, setCameraShots] = useState<{ key: string; uri: string }[]>([]);
+  /** The photo shown big, by id. */
+  const [pagerId, setPagerId] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  /** Shots undone while uploading: deleted on the server as soon as their upload finishes. */
+  const cancelled = useRef(new Set<string>());
+  /** Which server photo each shot became, so an ✕ in the camera can delete it after it went up. */
+  const uploadedIds = useRef(new Map<string, string>());
   /** The next confirmed guest stay for this property after today, if any — see the effect below. Silently absent (not an error) for a co-host without CALENDAR permission, or a property with nothing booked yet. */
   const [nextGuest, setNextGuest] = useState<{ event: CalendarEvent; checkInTime: string | null } | null>(null);
 
@@ -274,6 +292,10 @@ export default function CleaningReportDetailScreen() {
               session.accessToken,
             );
             sent = true;
+            uploadedIds.current.set(shot.key, uploaded.id);
+            if (cancelled.current.delete(shot.key)) {
+              await api.cleaningReports.removePhoto(shot.reportId, uploaded.id, session.accessToken).catch(() => {});
+            }
             if (uploaded.timestampSuspicious) toast.show(t.cleaningReports.clockDriftWarning, 'info');
           } catch (err) {
             lastError = err;
@@ -282,6 +304,7 @@ export default function CleaningReportDetailScreen() {
         }
         queue.current.shift();
         setPendingUploads((n) => n - 1);
+        if (!sent && cancelled.current.delete(shot.key)) continue;
         if (!sent) {
           setFailedShots((prev) => [...prev, shot]);
           setError(lastError instanceof ApiError ? lastError.message : t.cleaningReports.uploadError);
@@ -323,7 +346,7 @@ export default function CleaningReportDetailScreen() {
       const saved = await AsyncStorage.getItem(burstKey(report.id)).catch(() => null);
       if (!saved) return;
       const { section, fix } = JSON.parse(saved) as { section: string; fix: Fix };
-      enqueue(pending.assets.map((a) => ({ reportId: report.id, section, uri: a.uri, capturedAt: new Date().toISOString(), fix })));
+      enqueue(pending.assets.map((a) => ({ key: newKey(), reportId: report.id, section, uri: a.uri, capturedAt: new Date().toISOString(), fix })));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report?.id]);
@@ -380,6 +403,11 @@ export default function CleaningReportDetailScreen() {
     } finally {
       setStartingBurst(false);
     }
+    if (inAppCameraAvailable) {
+      setCameraShots([]);
+      setCamera({ section, fix });
+      return;
+    }
     await AsyncStorage.setItem(burstKey(report.id), JSON.stringify({ section, fix })).catch(() => {});
     while (true) {
       let result: ImagePicker.ImagePickerResult;
@@ -395,9 +423,55 @@ export default function CleaningReportDetailScreen() {
         break;
       }
       if (result.canceled || !result.assets[0]) break;
-      enqueue([{ reportId: report.id, section, uri: result.assets[0].uri, capturedAt: new Date().toISOString(), fix }]);
+      enqueue([{ key: newKey(), reportId: report.id, section, uri: result.assets[0].uri, capturedAt: new Date().toISOString(), fix }]);
     }
     await AsyncStorage.removeItem(burstKey(report.id)).catch(() => {});
+  }
+
+  /** A shot from the in-app camera: it goes up in the background while the next one is taken. */
+  function onCameraShot(uri: string, capturedAt: string) {
+    if (!report || !camera) return;
+    const key = newKey();
+    enqueue([{ key, reportId: report.id, section: camera.section, uri, capturedAt, fix: camera.fix }]);
+    setCameraShots((prev) => [...prev, { key, uri }]);
+  }
+
+  /**
+   * The ✕ on the camera's last photo. Still waiting: dropped from the queue.
+   * Going up now: deleted the moment it lands. Already up: deleted now.
+   */
+  async function undoCameraShot() {
+    const last = cameraShots[cameraShots.length - 1];
+    if (!last || !session || !report) return;
+    setCameraShots((prev) => prev.slice(0, -1));
+    const i = queue.current.findIndex((q) => q.key === last.key);
+    if (i > 0 || (i === 0 && !draining.current)) {
+      queue.current.splice(i, 1);
+      setPendingUploads((n) => n - 1);
+      return;
+    }
+    const id = uploadedIds.current.get(last.key);
+    if (id) {
+      await api.cleaningReports.removePhoto(report.id, id, session.accessToken).catch(() => {});
+      await load();
+    } else {
+      cancelled.current.add(last.key);
+    }
+  }
+
+  /** Delete from the big view: the button already says what it does, so no second question. */
+  async function removeNow(photo: CleaningReportPhoto) {
+    if (!session || !report) return;
+    const list = report.photos ?? [];
+    const i = list.findIndex((p) => p.id === photo.id);
+    const next = list[i + 1] ?? list[i - 1] ?? null;
+    setPagerId(next ? next.id : null);
+    try {
+      await api.cleaningReports.removePhoto(report.id, photo.id, session.accessToken);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : t.cleaningReports.removeError);
+    }
   }
 
   function handleRemovePhoto(photo: CleaningReportPhoto) {
@@ -429,6 +503,7 @@ export default function CleaningReportDetailScreen() {
     setError(null);
     try {
       await api.cleaningReports.complete(report.id, session.accessToken);
+      setReviewOpen(false);
       await load();
       toast.show(t.cleaningReports.completeSuccess);
     } catch (err) {
@@ -491,7 +566,11 @@ export default function CleaningReportDetailScreen() {
   const rooms = buildRooms(roomCounts.bedrooms, roomCounts.bathrooms, t.cleaningReports.roomNames);
   const roomsDone = rooms.filter((r) => photoCountBySection.has(r.section)).length;
   // Three tiles to a row across the content width (24 padding each side, 8 between).
-  const tileWidth = Math.floor((windowWidth - spacing.lg * 2 - spacing.sm * 2) / 3);
+  /** One card per room: the property's rooms first, then any area typed in under "Other". */
+  const roomCards: { section: string; icon: RoomIcon; photos: CleaningReportPhoto[] }[] = [
+    ...rooms.map((r) => ({ section: r.section, icon: r.icon, photos: sections.find((x) => x.section === r.section)?.photos ?? [] })),
+    ...sections.filter((x) => !rooms.some((r) => r.section === x.section)).map((x) => ({ section: x.section, icon: 'pencil-outline' as RoomIcon, photos: x.photos })),
+  ];
 
   return (
     <Screen>
@@ -559,44 +638,52 @@ export default function CleaningReportDetailScreen() {
                 <View key={r.section} style={[styles.progressSeg, photoCountBySection.has(r.section) && styles.progressSegDone]} />
               ))}
             </View>
-            <View style={styles.roomGrid}>
-              {[...rooms, null].map((room) => {
-                const count = room ? photoCountBySection.get(room.section) ?? 0 : 0;
-                const done = count > 0;
-                const label = room ? room.section : t.cleaningReports.otherRoom;
+            <Text style={[typography.caption, { marginTop: spacing.sm }]}>{cs.tapHint}</Text>
+            <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
+              {roomCards.map(({ section, icon, photos }) => {
+                const done = photos.length > 0;
                 return (
-                  <Pressable
-                    key={room?.section ?? '__other'}
-                    onPress={() => (room ? startBurst(room.section) : setOtherOpen((o) => !o))}
-                    disabled={startingBurst || !roomsReady}
-                    style={({ pressed }) => [
-                      styles.roomTile,
-                      { width: tileWidth },
-                      done && styles.roomTileDone,
-                      !room && styles.roomTileOther,
-                      pressed && { backgroundColor: colors.surface2 },
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={done ? `${label}, ${t.cleaningReports.photoCount(count)}` : label}
-                  >
-                    <MaterialCommunityIcons
-                      name={room ? room.icon : 'pencil-outline'}
-                      size={34}
-                      color={done ? colors.success : colors.ink}
-                    />
-                    <Text style={styles.roomLabel} numberOfLines={2}>
-                      {label}
-                    </Text>
-                    <View style={[styles.roomBadge, done && styles.roomBadgeDone]}>
-                      {done ? (
-                        <Text style={styles.roomBadgeCount}>{count}</Text>
-                      ) : (
-                        <Ionicons name="camera-outline" size={13} color={colors.inkMuted} />
-                      )}
+                  <Card key={section} style={styles.roomCard}>
+                    <View style={styles.roomHead}>
+                      <MaterialCommunityIcons name={icon} size={22} color={done ? colors.success : colors.inkMuted} />
+                      <Text style={[typography.h3, { flex: 1 }]} numberOfLines={1}>
+                        {section}
+                      </Text>
+                      <View style={[styles.countChip, done && styles.countChipDone]}>
+                        {done && <Ionicons name="checkmark" size={12} color={colors.success} />}
+                        <Text style={[styles.countText, done && { color: colors.success }]}>{photos.length}</Text>
+                      </View>
                     </View>
-                  </Pressable>
+                    <View style={styles.thumbRow}>
+                      {photos.map((p) => (
+                        <View key={p.id}>
+                          <Pressable onPress={() => setPagerId(p.id)} accessibilityRole="imagebutton" accessibilityLabel={section}>
+                            <Image source={{ uri: thumbOf(p, THUMB) }} style={styles.thumb} />
+                          </Pressable>
+                          <XBadge onPress={() => handleRemovePhoto(p)} disabled={removingId === p.id} label={t.cleaningReports.remove} />
+                        </View>
+                      ))}
+                      <Pressable
+                        onPress={() => startBurst(section)}
+                        disabled={startingBurst || !roomsReady}
+                        style={({ pressed }) => [styles.camTile, (pressed || startingBurst) && { opacity: 0.75 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={cs.addPhoto(section)}
+                      >
+                        <Ionicons name="camera" size={26} color={colors.onPrimary} />
+                      </Pressable>
+                    </View>
+                  </Card>
                 );
               })}
+              <Pressable
+                onPress={() => setOtherOpen((o) => !o)}
+                style={({ pressed }) => [styles.addRoom, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="add" size={18} color={colors.green700} />
+                <Text style={styles.addRoomText}>{t.cleaningReports.otherRoom}</Text>
+              </Pressable>
             </View>
             {otherOpen && (
               <Card style={{ marginTop: spacing.sm }}>
@@ -614,9 +701,12 @@ export default function CleaningReportDetailScreen() {
                 />
               </Card>
             )}
-            <Text style={[typography.caption, { marginTop: spacing.sm }]}>
-              {pendingUploads > 0 ? t.cleaningReports.uploadingCount(pendingUploads) : t.cleaningReports.roomsHint}
-            </Text>
+            {(pendingUploads > 0 || !inAppCameraAvailable) && (
+              <Text style={[typography.caption, { marginTop: spacing.sm }]}>
+                {/* The phone's own camera (older app builds) still reopens after each shot: say so. */}
+                {pendingUploads > 0 ? t.cleaningReports.uploadingCount(pendingUploads) : t.cleaningReports.roomsHint}
+              </Text>
+            )}
             {failedShots.length > 0 && pendingUploads === 0 && (
               <View style={styles.failedRow}>
                 <Ionicons name="cloud-offline-outline" size={16} color={colors.warning} />
@@ -631,7 +721,7 @@ export default function CleaningReportDetailScreen() {
           </View>
         )}
 
-        {sections.length === 0 ? (
+        {!isInProgress && (sections.length === 0 ? (
           <Text style={[typography.bodyMuted, { marginTop: spacing.lg }]}>{t.cleaningReports.noPhotosYet}</Text>
         ) : (
           sections.map(({ section, photos }) => (
@@ -670,14 +760,13 @@ export default function CleaningReportDetailScreen() {
               </View>
             </View>
           ))
-        )}
+        ))}
 
         {isInProgress && (
           <Button
-            label={isCompleting ? t.cleaningReports.completing : t.cleaningReports.markComplete}
-            onPress={handleComplete}
-            loading={isCompleting}
-            disabled={photoCount === 0 || pendingUploads > 0}
+            label={photoCount > 0 ? cs.checkAndFinish(photoCount) : t.cleaningReports.markComplete}
+            onPress={() => setReviewOpen(true)}
+            disabled={photoCount === 0}
             style={{ marginTop: spacing.lg }}
           />
         )}
@@ -709,6 +798,33 @@ export default function CleaningReportDetailScreen() {
         )}
       </ScrollView>
       <PhotoViewerModal uri={viewerUrl} onClose={() => setViewerUrl(null)} />
+      <PhotoPager
+        photos={report.photos ?? []}
+        startId={pagerId}
+        canDelete={isInProgress}
+        onDelete={removeNow}
+        onClose={() => setPagerId(null)}
+      />
+      <ReviewSheet
+        visible={reviewOpen && !pagerId}
+        sections={sections}
+        missing={rooms.filter((r) => !photoCountBySection.has(r.section)).map((r) => r.section)}
+        pending={pendingUploads}
+        sending={isCompleting}
+        onOpen={(p) => setPagerId(p.id)}
+        onRemove={handleRemovePhoto}
+        onSend={handleComplete}
+        onClose={() => setReviewOpen(false)}
+      />
+      <ReportCamera
+        visible={!!camera}
+        room={camera?.section ?? ''}
+        count={(camera ? photoCountBySection.get(camera.section) ?? 0 : 0) + pendingUploads}
+        lastUri={cameraShots[cameraShots.length - 1]?.uri ?? null}
+        onShot={onCameraShot}
+        onUndo={undoCameraShot}
+        onClose={() => setCamera(null)}
+      />
     </Screen>
   );
 }
@@ -729,35 +845,16 @@ const styles = StyleSheet.create({
   progressRow: { flexDirection: 'row', gap: 4, marginTop: spacing.sm },
   progressSeg: { flex: 1, height: 6, borderRadius: radius.full, backgroundColor: colors.border },
   progressSegDone: { backgroundColor: colors.success },
-  roomGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
-  roomTile: {
-    height: 104,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 6,
-  },
-  roomTileDone: { borderWidth: 2, borderColor: colors.success },
-  roomTileOther: { borderStyle: 'dashed' },
-  roomLabel: { fontSize: 12, lineHeight: 15, fontWeight: '500', color: colors.ink, textAlign: 'center' },
-  roomBadge: {
-    position: 'absolute',
-    top: 6,
-    end: 6,
-    minWidth: 22,
-    height: 22,
-    borderRadius: radius.full,
-    paddingHorizontal: 5,
-    backgroundColor: colors.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  roomBadgeDone: { backgroundColor: colors.success },
-  roomBadgeCount: { fontSize: 12, fontWeight: '600', color: colors.onPrimary, ...typography.number },
+  roomCard: { gap: spacing.sm, padding: spacing.md },
+  roomHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  countChip: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2 },
+  countChipDone: { backgroundColor: colors.successBg },
+  countText: { fontSize: 12, fontWeight: '600', color: colors.inkMuted, ...typography.number },
+  thumbRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, paddingTop: 6 },
+  thumb: { width: THUMB, height: THUMB, borderRadius: radius.md, backgroundColor: colors.border },
+  camTile: { width: THUMB, height: THUMB, borderRadius: radius.md, backgroundColor: colors.green500, alignItems: 'center', justifyContent: 'center' },
+  addRoom: { minHeight: 48, borderRadius: radius.md, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.lineStrong, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  addRoomText: { fontSize: 14, fontWeight: '600', color: colors.green700 },
   retryText: { fontSize: 13, fontWeight: '600', color: colors.green700 },
   photoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs },
   photoWrap: { position: 'relative' },

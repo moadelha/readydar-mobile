@@ -66,6 +66,14 @@
         }
       ],
       [
+        "expo-camera",
+        {
+          "cameraPermission": "ReadyDar uses your camera to take cleaning-report photos, photos of your property and its door, guests' ID documents at check-in, and photos you send to guests.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
