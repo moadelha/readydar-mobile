@@ -166,7 +166,7 @@ export default function CleaningReportDetailScreen() {
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const cs = useReportCameraStrings();
   /** The in-app camera, open on one room with that burst's position. */
-  const [camera, setCamera] = useState<{ section: string; fix: Fix } | null>(null);
+  const [camera, setCamera] = useState<{ section: string; fix: Fix; before: number } | null>(null);
   /** Photos taken since the camera opened, newest last: the corner preview and its ✕. */
   const [cameraShots, setCameraShots] = useState<{ key: string; uri: string }[]>([]);
   /** The photo shown big, by id. */
@@ -405,7 +405,7 @@ export default function CleaningReportDetailScreen() {
     }
     if (inAppCameraAvailable) {
       setCameraShots([]);
-      setCamera({ section, fix });
+      setCamera({ section, fix, before: (report.photos ?? []).filter((p) => p.section === section).length });
       return;
     }
     await AsyncStorage.setItem(burstKey(report.id), JSON.stringify({ section, fix })).catch(() => {});
@@ -444,6 +444,10 @@ export default function CleaningReportDetailScreen() {
     const last = cameraShots[cameraShots.length - 1];
     if (!last || !session || !report) return;
     setCameraShots((prev) => prev.slice(0, -1));
+    if (failedShots.some((f) => f.key === last.key)) {
+      setFailedShots((prev) => prev.filter((f) => f.key !== last.key));
+      return;
+    }
     const i = queue.current.findIndex((q) => q.key === last.key);
     if (i > 0 || (i === 0 && !draining.current)) {
       queue.current.splice(i, 1);
@@ -798,15 +802,8 @@ export default function CleaningReportDetailScreen() {
         )}
       </ScrollView>
       <PhotoViewerModal uri={viewerUrl} onClose={() => setViewerUrl(null)} />
-      <PhotoPager
-        photos={report.photos ?? []}
-        startId={pagerId}
-        canDelete={isInProgress}
-        onDelete={removeNow}
-        onClose={() => setPagerId(null)}
-      />
       <ReviewSheet
-        visible={reviewOpen && !pagerId}
+        visible={reviewOpen}
         sections={sections}
         missing={rooms.filter((r) => !photoCountBySection.has(r.section)).map((r) => r.section)}
         pending={pendingUploads}
@@ -815,11 +812,28 @@ export default function CleaningReportDetailScreen() {
         onRemove={handleRemovePhoto}
         onSend={handleComplete}
         onClose={() => setReviewOpen(false)}
-      />
+      >
+        <PhotoPager
+          photos={report.photos ?? []}
+          startId={pagerId}
+          canDelete={isInProgress}
+          onDelete={removeNow}
+          onClose={() => setPagerId(null)}
+        />
+      </ReviewSheet>
+      {!reviewOpen && (
+        <PhotoPager
+          photos={report.photos ?? []}
+          startId={pagerId}
+          canDelete={isInProgress}
+          onDelete={removeNow}
+          onClose={() => setPagerId(null)}
+        />
+      )}
       <ReportCamera
         visible={!!camera}
         room={camera?.section ?? ''}
-        count={(camera ? photoCountBySection.get(camera.section) ?? 0 : 0) + pendingUploads}
+        count={camera ? camera.before + cameraShots.length : 0}
         lastUri={cameraShots[cameraShots.length - 1]?.uri ?? null}
         onShot={onCameraShot}
         onUndo={undoCameraShot}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Modal, View, Pressable, StyleSheet, Image, FlatList, ScrollView, useWindowDimensions, PixelRatio, I18nManager } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -100,8 +100,10 @@ export function ReviewSheet({
   onRemove,
   onSend,
   onClose,
+  children,
 }: {
   visible: boolean;
+  children?: ReactNode;
   sections: { section: string; photos: CleaningReportPhoto[] }[];
   missing: string[];
   pending: number;
@@ -164,6 +166,8 @@ export function ReviewSheet({
           />
           <Button label={s.keepShooting} onPress={onClose} variant="outline" />
         </View>
+        {/* The big view, presented from inside this sheet (iPhone won't open a second sheet while this one closes). */}
+        {children}
       </View>
     </Modal>
   );
