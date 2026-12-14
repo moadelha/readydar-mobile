@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -62,17 +62,18 @@ function splitNote(note: string | undefined): { reason: ReasonKey | null; text: 
 export default function BlockDatesScreen() {
   const params = useLocalSearchParams<{ propertyId?: string; start?: string; end?: string; mode?: string; replaceId?: string; note?: string }>();
   const mode: Mode = params.mode === 'offline' ? 'offline' : 'block';
-  const replaceId = params.replaceId || undefined;
+  // A date change replaces a block only: removing a booking would also drop its check-in link and guest registration.
+  const replaceId = mode === 'block' ? params.replaceId || undefined : undefined;
   const { session } = useAuth();
   const router = useRouter();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const { lang } = useLanguage();
+  const { lang, t } = useLanguage();
   const s = useBlockStrings();
   const locale = dateLocale(lang);
   const today = todayIso();
   /** A YYYY-MM-DD day in words, read as a local date (not UTC midnight). */
-  const fd = (iso: string, _lang?: unknown, opts?: { weekday?: boolean }) => formatDay(parseDateOnly(iso), lang, opts);
+  const fd = (iso: string, opts?: { weekday?: boolean }) => formatDay(parseDateOnly(iso), lang, opts);
 
   const [properties, setProperties] = useState<Property[]>([]);
   const [primaryId, setPrimaryId] = useState<string | null>(params.propertyId || null);
@@ -84,6 +85,7 @@ export default function BlockDatesScreen() {
     return { year: d.getFullYear(), month: d.getMonth() };
   });
   const [monthEvents, setMonthEvents] = useState<CalendarEvent[]>([]);
+  const latestMonth = useRef('');
   const [step, setStep] = useState<'dates' | 'details'>('dates');
   const [rangeEvents, setRangeEvents] = useState<CalendarEvent[]>([]);
   const saved = useMemo(() => splitNote(params.note), [params.note]);
@@ -118,8 +120,12 @@ export default function BlockDatesScreen() {
     if (!session) return;
     const from = addDaysIso(ymd(view.year, view.month, 1), -7);
     const to = addDaysIso(ymd(view.year, view.month + 1, 0), 7);
+    const key = `${view.year}-${view.month}`;
+    latestMonth.current = key;
     try {
-      setMonthEvents(await api.properties.getCalendar(from, to, session.accessToken));
+      const list = await api.properties.getCalendar(from, to, session.accessToken);
+      // Months flicked through quickly: only the one still on screen is kept.
+      if (latestMonth.current === key) setMonthEvents(list);
     } catch {
       /* The calendar still works without the colours. */
     }
@@ -193,7 +199,7 @@ export default function BlockDatesScreen() {
       if (mode === 'offline' && primaryId) {
         const clash = overlapping(list, primaryId, start, end, replaceId)[0];
         if (clash) {
-          setError(s.alreadyTaken(fd(clash.date.slice(0, 10), lang), fd((clash.endDate || clash.date).slice(0, 10), lang)));
+          setError(s.alreadyTaken(fd(clash.date.slice(0, 10)), fd((clash.endDate || clash.date).slice(0, 10))));
           return;
         }
       }
@@ -251,7 +257,7 @@ export default function BlockDatesScreen() {
   }
 
   const nights = start && end ? nightsBetween(start, end) : 0;
-  const rangeLabel = start && end ? s.range(fd(start, lang), fd(end, lang)) : '';
+  const rangeLabel = start && end ? s.range(fd(start), fd(end)) : '';
   const monthTitle = new Date(view.year, view.month, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
   const title = mode === 'offline' ? s.offlineTitle : s.blockTitle;
   const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id)));
@@ -309,7 +315,7 @@ export default function BlockDatesScreen() {
                             <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={1}>{p.name}</Text>
                             {clash ? (
                               <Text style={styles.warn}>
-                                {s.busy(fd(clash.date.slice(0, 10), lang, { weekday: false }), fd((clash.endDate || clash.date).slice(0, 10), lang, { weekday: false }))}
+                                {s.busy(fd(clash.date.slice(0, 10), { weekday: false }), fd((clash.endDate || clash.date).slice(0, 10), { weekday: false }))}
                               </Text>
                             ) : (
                               <Text style={typography.caption}>{s.freeAll(nights)}</Text>
@@ -374,11 +380,11 @@ export default function BlockDatesScreen() {
         )}
 
         <View style={styles.monthBar}>
-          <Pressable onPress={() => shiftMonth(-1)} hitSlop={10} style={styles.nav} accessibilityRole="button">
+          <Pressable onPress={() => shiftMonth(-1)} hitSlop={10} style={styles.nav} accessibilityRole="button" accessibilityLabel={t.common.previousMonth}>
             <Ionicons name="chevron-back" size={20} color={colors.ink} style={rtlFlip} />
           </Pressable>
           <Text style={[typography.h3, { textTransform: 'capitalize' }]}>{monthTitle}</Text>
-          <Pressable onPress={() => shiftMonth(1)} hitSlop={10} style={styles.nav} accessibilityRole="button">
+          <Pressable onPress={() => shiftMonth(1)} hitSlop={10} style={styles.nav} accessibilityRole="button" accessibilityLabel={t.common.nextMonth}>
             <Ionicons name="chevron-forward" size={20} color={colors.ink} style={rtlFlip} />
           </Pressable>
         </View>
@@ -404,7 +410,7 @@ export default function BlockDatesScreen() {
                 style={styles.cell}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isStart || isEnd, disabled: past }}
-                accessibilityLabel={fd(iso, lang)}
+                accessibilityLabel={fd(iso)}
               >
                 {/* Who is there: a bar from the middle of the arrival day to the middle of the departure day. */}
                 {(color || prevColor) && (
@@ -427,10 +433,10 @@ export default function BlockDatesScreen() {
       <View style={[styles.footer, styles.footerRow, { paddingBottom: spacing.md + insets.bottom }]}>
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={2}>
-            {start && end ? rangeLabel : start ? fd(start, lang) : s.pickFirst}
+            {start && end ? rangeLabel : start ? fd(start) : s.pickFirst}
           </Text>
           <Text style={typography.caption} numberOfLines={1}>
-            {start && end ? `${s.nights(nights)} · ${s.opensAgain(fd(end, lang, { weekday: false }))}` : start ? s.pickEnd : ' '}
+            {start && end ? `${s.nights(nights)} · ${s.opensAgain(fd(end, { weekday: false }))}` : start ? s.pickEnd : ' '}
           </Text>
         </View>
         <Button label={s.next} onPress={goDetails} disabled={!start || !end || busy || !primaryId} loading={busy} style={{ minWidth: 110 }} />

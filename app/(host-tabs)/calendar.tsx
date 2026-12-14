@@ -534,9 +534,9 @@ function CalendarScreen() {
     router.push({ pathname: '/host/block-dates', params: { ...(propertyId ? { propertyId } : {}), ...extra } });
   }
 
-  /** "Change dates" on a block or outside booking made in ReadyDar: the same screen, starting from its dates. */
+  /** "Change dates" on a block made in ReadyDar (not yet started): the same screen, starting from its dates. */
   function changeManualDates(ev: CalendarEvent) {
-    if (!ev.reservationId) return;
+    if (!ev.reservationId || !isManualBlock(ev)) return;
     setSelectedEvent(null);
     router.push({
       pathname: '/host/block-dates',
@@ -546,7 +546,6 @@ function CalendarScreen() {
         end: (ev.endDate || ev.date).slice(0, 10),
         replaceId: ev.reservationId,
         note: ev.note ?? '',
-        ...(ev.isBlocked ? {} : { mode: 'offline' }),
       },
     });
   }
@@ -1155,12 +1154,16 @@ function CalendarScreen() {
                   <StatusBadge label={eventStatusLabel(selectedEvent, t)} tone={eventStatusTone(selectedEvent)} />
                 </View>
 
-                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.source === 'MANUAL' && selectedEvent.reservationId &&
+                {isManualBlock(selectedEvent) && selectedEvent.reservationId &&
                   (selectedEvent.endDate || selectedEvent.date).slice(0, 10) > today && (
                     <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
-                      <Button label={bs.changeDates} variant="outline" onPress={() => changeManualDates(selectedEvent)} style={{ flex: 1 }} />
+                      {/* Only a block that hasn't started: a date change saves a new entry and removes the old one,
+                          which on a booking would also drop its check-in link and guest registration. */}
+                      {isManualBlock(selectedEvent) && selectedEvent.date.slice(0, 10) >= today && (
+                        <Button label={bs.changeDates} variant="outline" onPress={() => changeManualDates(selectedEvent)} style={{ flex: 1 }} />
+                      )}
                       <Button
-                        label={selectedEvent.isBlocked ? bs.unblock : bs.deleteBooking}
+                        label={bs.unblock}
                         variant="outline"
                         loading={sheetBusy}
                         onPress={() => removeManual(selectedEvent)}
@@ -1268,6 +1271,17 @@ function CalendarScreen() {
                         />
                       )}
                     </>
+                  )}
+                {/* A booking taken outside: deleting it is rare and final, so it sits under the booking's own actions. */}
+                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.source === 'MANUAL' && !selectedEvent.isBlocked && selectedEvent.reservationId &&
+                  (selectedEvent.endDate || selectedEvent.date).slice(0, 10) > today && (
+                    <Button
+                      label={bs.deleteBooking}
+                      variant="outline"
+                      loading={sheetBusy}
+                      onPress={() => removeManual(selectedEvent)}
+                      style={{ marginTop: spacing.lg }}
+                    />
                   )}
                 <Button
                   label={t.calendarHost.viewProperty}
