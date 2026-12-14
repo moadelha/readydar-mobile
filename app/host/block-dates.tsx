@@ -455,7 +455,7 @@ export default function BlockDatesScreen() {
               <Text style={styles.cap}>{s.property}</Text>
               <Text style={[typography.body, { fontWeight: '600', marginBottom: spacing.md }]}>{primary?.name}</Text>
               <TextField label={s.guestName} value={guestName} onChangeText={setGuestName} placeholder={s.guestNamePlaceholder} autoCapitalize="words" />
-              <TextField label={`${s.rate} (MAD)`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
+              <TextField label={`${s.rate} (${(primary?.currency ?? 'MAD').toUpperCase()})`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
               <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.rateHint}</Text>
             </>
           ) : (

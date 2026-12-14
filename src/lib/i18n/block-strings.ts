@@ -78,6 +78,7 @@ const en = {
   pricesLocal: 'Used for direct bookings',
   pricesLocalBody: "This property isn't connected to Airbnb or Booking.com through ReadyDar, so the price changes in ReadyDar only.",
   // On the calendar
+  blockAfterStay: 'Block dates after this stay',
   changeDates: 'Change dates',
   actuallyGuest: 'It’s actually a guest → turn into a booking',
   unblock: 'Unblock',
@@ -164,6 +165,7 @@ const fr: Strings = {
   pricesOnBody: 'ReadyDar met à jour ces nuits sur les sites reliés à ce logement, en quelques minutes.',
   pricesLocal: 'Utilisé pour les réservations directes',
   pricesLocalBody: 'Ce logement n’est pas relié à Airbnb ou Booking.com via ReadyDar : le prix change dans ReadyDar seulement.',
+  blockAfterStay: 'Bloquer des dates après ce séjour',
   changeDates: 'Changer les dates',
   actuallyGuest: 'C’est en fait un voyageur → en faire une réservation',
   unblock: 'Débloquer',
@@ -248,6 +250,7 @@ const ar: Strings = {
   pricesOnBody: 'يحدّث ReadyDar هذه الليالي على المواقع المرتبطة بهذا العقار خلال دقائق.',
   pricesLocal: 'يُستعمل للحجوزات المباشرة',
   pricesLocalBody: 'هذا العقار غير مرتبط بـ Airbnb أو Booking.com عبر ReadyDar، لذا يتغير السعر في ReadyDar فقط.',
+  blockAfterStay: 'حجب تواريخ بعد هذه الإقامة',
   changeDates: 'تغيير التواريخ',
   actuallyGuest: 'في الحقيقة هو ضيف ← تحويله إلى حجز',
   unblock: 'إلغاء الحجب',

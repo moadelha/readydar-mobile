@@ -1287,6 +1287,21 @@ function CalendarScreen() {
                       style={{ marginTop: spacing.lg }}
                     />
                   )}
+                {/* A guest's stay covers the day squares, so the block option lives here too:
+                    it starts the day they leave (or today), and the dates can be changed on the next screen. */}
+                {selectedEvent.kind === 'GUEST_STAY' && !isManualBlock(selectedEvent) &&
+                  (selectedEvent.endDate || selectedEvent.date).slice(0, 10) >= today && (
+                    <Button
+                      label={bs.blockAfterStay}
+                      variant="outline"
+                      onPress={() => {
+                        const out = (selectedEvent.endDate || selectedEvent.date).slice(0, 10);
+                        setSelectedEvent(null);
+                        router.push({ pathname: '/host/block-dates', params: { propertyId: selectedEvent.propertyId, start: out > today ? out : today } });
+                      }}
+                      style={{ marginTop: spacing.lg }}
+                    />
+                  )}
                 <Button
                   label={t.calendarHost.viewProperty}
                   onPress={() => openBookingOrProperty(selectedEvent)}
