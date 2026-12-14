@@ -160,7 +160,7 @@ function CalendarScreen() {
   const pl = usePlannerStrings();
   const pro = useProStrings().auto;
   const { isPro } = usePlanConsole();
-  const { has: hasPerm } = useHostAccess();
+  const { has: hasPerm, isManager } = useHostAccess();
   /** Automatic pricing: which nights it set, per property, and whether it's on. */
   const [autoNights, setAutoNights] = useState<Record<string, Set<string>>>({});
   const [autoOn, setAutoOn] = useState<Record<string, boolean>>({});
@@ -529,7 +529,7 @@ function CalendarScreen() {
 
   /** Opens the event detail sheet, pre-filling the rate field with whatever's already saved on this reservation rather than leaving it blank next to a placeholder. */
   /** The block / outside-booking screen, for the property being looked at. */
-  function openBlock(extra: { start?: string; mode?: 'offline' } = {}) {
+  function openBlock(extra: { start?: string; mode?: 'offline' | 'price' } = {}) {
     const propertyId = propertyFilter && propertyFilter !== '__NONE__' ? propertyFilter : undefined;
     router.push({ pathname: '/host/block-dates', params: { ...(propertyId ? { propertyId } : {}), ...extra } });
   }
@@ -1069,6 +1069,10 @@ function CalendarScreen() {
               {[
                 { icon: 'lock-closed-outline', title: bs.blockTitle, desc: bs.blockDesc, go: () => openBlock() },
                 { icon: 'person-outline', title: bs.offlineTitle, desc: bs.offlineDesc, go: () => openBlock({ mode: 'offline' }) },
+                // Prices: Pro plans, owner and managers (what the server allows).
+                ...(isPro && isManager
+                  ? [{ icon: 'pricetag-outline', title: bs.priceTitle, desc: bs.priceDesc, go: () => openBlock({ mode: 'price' }) }]
+                  : []),
                 {
                   icon: 'link-outline',
                   title: bs.linkTitle,

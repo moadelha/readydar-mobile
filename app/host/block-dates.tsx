@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { View, StyleSheet, ScrollView, Pressable, Alert } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
-import { Screen, TextField, Chip, ErrorBanner } from '@/components/ui';
+import { Screen, TextField, Chip, ErrorBanner, Checkbox } from '@/components/ui';
 import { Button } from '@/components/Button';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, CalendarEvent, Property } from '@/lib/api';
+import { api, CalendarEvent, Property, RateDay } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useToast } from '@/lib/toast';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -33,7 +33,7 @@ import { useBlockStrings, REASON_KEYS, ReasonKey, ALL_REASON_LABELS } from '@/li
  * reservation it replaces), end, note. A date change saves the new entry
  * first and then removes the old one, so a failure never leaves the nights open.
  */
-type Mode = 'block' | 'offline';
+type Mode = 'block' | 'offline' | 'price';
 
 function nightsBetween(a: string, b: string) {
   return Math.round((parseDateOnly(b).getTime() - parseDateOnly(a).getTime()) / 86_400_000);
@@ -61,7 +61,8 @@ function splitNote(note: string | undefined): { reason: ReasonKey | null; text: 
 
 export default function BlockDatesScreen() {
   const params = useLocalSearchParams<{ propertyId?: string; start?: string; end?: string; mode?: string; replaceId?: string; note?: string }>();
-  const mode: Mode = params.mode === 'offline' ? 'offline' : 'block';
+  const mode: Mode = params.mode === 'offline' ? 'offline' : params.mode === 'price' ? 'price' : 'block';
+  const isPrice = mode === 'price';
   // A date change replaces a block only: removing a booking would also drop its check-in link and guest registration.
   const replaceId = mode === 'block' ? params.replaceId || undefined : undefined;
   const { session } = useAuth();
@@ -86,6 +87,7 @@ export default function BlockDatesScreen() {
   });
   const [monthEvents, setMonthEvents] = useState<CalendarEvent[]>([]);
   const latestMonth = useRef('');
+  const latestRates = useRef('');
   const [step, setStep] = useState<'dates' | 'details'>('dates');
   const [rangeEvents, setRangeEvents] = useState<CalendarEvent[]>([]);
   const saved = useMemo(() => splitNote(params.note), [params.note]);
@@ -96,6 +98,14 @@ export default function BlockDatesScreen() {
   const [selectedIds, setSelectedIds] = useState<string[]>(params.propertyId ? [params.propertyId] : []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Change prices: nights are picked first → last (inclusive); `end` stays the day after the last night.
+  const [awaitingEnd, setAwaitingEnd] = useState(false);
+  const [monthRates, setMonthRates] = useState<Record<string, RateDay>>({});
+  const [rangeRates, setRangeRates] = useState<RateDay[]>([]);
+  const [currency, setCurrency] = useState('MAD');
+  const [priceInput, setPriceInput] = useState('');
+  const [minInput, setMinInput] = useState('');
+  const [closeNights, setCloseNights] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -134,6 +144,28 @@ export default function BlockDatesScreen() {
     loadMonth();
   }, [loadMonth]);
 
+  // Change prices: today's price under each day of the month on screen.
+  useEffect(() => {
+    if (!isPrice || !session || !primaryId) return;
+    const first = ymd(view.year, view.month, 1);
+    const last = ymd(view.year, view.month + 1, 0);
+    const from = first < today ? today : first;
+    if (from > last) {
+      setMonthRates({});
+      return;
+    }
+    const key = `${primaryId}-${from}`;
+    latestRates.current = key;
+    api.rates
+      .get(primaryId, from, nightsBetween(from, last) + 1, session.accessToken)
+      .then((rc) => {
+        if (latestRates.current !== key) return;
+        setCurrency(rc.currency);
+        setMonthRates(Object.fromEntries(rc.days.map((d) => [d.date, d])));
+      })
+      .catch(() => {});
+  }, [isPrice, session, primaryId, view, today]);
+
   const cells = useMemo(() => {
     const first = new Date(view.year, view.month, 1);
     const lead = (first.getDay() + 6) % 7;
@@ -157,6 +189,18 @@ export default function BlockDatesScreen() {
 
   function pick(iso: string) {
     setError(null);
+    if (isPrice) {
+      // First tap: that night alone (Next works right away); second tap: the last night.
+      if (awaitingEnd && start && iso >= start) {
+        setEnd(addDaysIso(iso, 1));
+        setAwaitingEnd(false);
+      } else {
+        setStart(iso);
+        setEnd(addDaysIso(iso, 1));
+        setAwaitingEnd(true);
+      }
+      return;
+    }
     if (!start || end || iso <= start) {
       setStart(iso);
       setEnd(null);
@@ -178,6 +222,7 @@ export default function BlockDatesScreen() {
     }
     setStart(a);
     setEnd(b);
+    setAwaitingEnd(false);
     const d = parseDateOnly(a);
     setView({ year: d.getFullYear(), month: d.getMonth() });
   }
@@ -203,7 +248,12 @@ export default function BlockDatesScreen() {
           return;
         }
       }
-      if (mode === 'block' && primaryId && !selectedIds.includes(primaryId)) setSelectedIds((ids) => [primaryId, ...ids]);
+      if (mode !== 'offline' && primaryId && !selectedIds.includes(primaryId)) setSelectedIds((ids) => [primaryId, ...ids.filter((x) => sameCurrency(x))]);
+      if (isPrice && primaryId) {
+        const rc = await api.rates.get(primaryId, start, nightsBetween(start, end), session.accessToken);
+        setCurrency(rc.currency);
+        setRangeRates(rc.days);
+      }
       setStep('details');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : s.error);
@@ -212,7 +262,80 @@ export default function BlockDatesScreen() {
     }
   }
 
+  /** Properties priced in the same currency as the one picked: one price fits them all. */
+  function sameCurrency(id: string) {
+    const p = properties.find((x) => x.id === id);
+    const c = (p?.currency ?? 'MAD').toUpperCase();
+    return c === currency.toUpperCase();
+  }
+
+  async function savePrices() {
+    if (!session || !start || !end) return;
+    setError(null);
+    const ids = selectedIds.filter(sameCurrency);
+    if (!ids.length) return setError(s.pickOne);
+    const price = priceInput.trim() ? Number(priceInput.replace(',', '.').replace(/\s/g, '')) : null;
+    if (!closeNights && !(price != null && price > 0)) return setError(s.priceInvalid);
+    if (price != null && !(price > 0)) return setError(s.priceInvalid);
+    const minStay = minInput.trim() ? Number(minInput) : null;
+    if (minStay != null && !(Number.isInteger(minStay) && minStay >= 1 && minStay <= 365)) return setError(s.minInvalid);
+    const lastNight = addDaysIso(end, -1);
+    setBusy(true);
+    const failed: string[] = [];
+    let lastError: string | null = null;
+    for (const id of ids) {
+      try {
+        await api.rates.applyRange(
+          id,
+          {
+            from: start,
+            to: lastNight,
+            ...(price != null ? { price: Math.round(price * 100) / 100 } : {}),
+            ...(minStay != null ? { minStay } : {}),
+            stopSell: closeNights,
+          },
+          session.accessToken,
+        );
+      } catch (err) {
+        failed.push(properties.find((p) => p.id === id)?.name ?? id);
+        lastError = err instanceof ApiError ? err.message : s.error;
+      }
+    }
+    setBusy(false);
+    if (failed.length === ids.length) return setError(lastError ?? s.error);
+    toast.show(failed.length ? s.someFailed(failed.join(', ')) : s.priceSaved, failed.length ? 'error' : 'success');
+    if (router.canGoBack()) router.back();
+    else router.replace('/(host-tabs)/calendar');
+  }
+
+  function resetPrices() {
+    if (!session || !start || !end) return;
+    const ids = selectedIds.filter(sameCurrency);
+    if (!ids.length) return setError(s.pickOne);
+    Alert.alert(s.resetPrice, s.resetConfirm, [
+      { text: s.cancel, style: 'cancel' },
+      {
+        text: s.resetPrice,
+        onPress: async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            for (const id of ids) await api.rates.reset(id, start, addDaysIso(end, -1), session.accessToken);
+            toast.show(s.priceWasReset, 'success');
+            if (router.canGoBack()) router.back();
+            else router.replace('/(host-tabs)/calendar');
+          } catch (err) {
+            setError(err instanceof ApiError ? err.message : s.error);
+          } finally {
+            setBusy(false);
+          }
+        },
+      },
+    ]);
+  }
+
   async function save() {
+    if (isPrice) return savePrices();
     if (!session || !start || !end) return;
     setError(null);
     const ids = mode === 'offline' ? (primaryId ? [primaryId] : []) : selectedIds;
@@ -257,16 +380,25 @@ export default function BlockDatesScreen() {
   }
 
   const nights = start && end ? nightsBetween(start, end) : 0;
-  const rangeLabel = start && end ? s.range(fd(start), fd(end)) : '';
+  const lastNight = end ? addDaysIso(end, -1) : null;
+  const rangeLabel = start && end ? (isPrice ? (nights === 1 ? fd(start) : s.range(fd(start), fd(lastNight!))) : s.range(fd(start), fd(end))) : '';
   const monthTitle = new Date(view.year, view.month, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
-  const title = mode === 'offline' ? s.offlineTitle : s.blockTitle;
-  const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id)));
+  const title = mode === 'offline' ? s.offlineTitle : isPrice ? s.priceTitle : s.blockTitle;
+  const money = (n: number) => `${Math.round(n).toLocaleString(locale)} ${currency}`;
+  const nowRange = (() => {
+    const rates = rangeRates.map((d) => d.rate).filter((x): x is number => x != null);
+    if (!rates.length) return null;
+    const lo = Math.min(...rates);
+    const hi = Math.max(...rates);
+    return lo === hi ? money(lo) : `${money(lo)} – ${money(hi)}`;
+  })();
+  const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id) && (!isPrice || sameCurrency(p.id))));
   const anyConnected = chosen.some((p) => !!p.channexPropertyId);
 
   if (step === 'details' && start && end) {
     return (
       <Screen edges={['bottom']}>
-        <Stack.Screen options={{ headerShown: true, title: mode === 'offline' ? s.offlineTitle : s.blockN(nights), headerBackTitle: s.cancel }} />
+        <Stack.Screen options={{ headerShown: true, title: mode === 'offline' ? s.offlineTitle : isPrice ? s.priceTitle : s.blockN(nights), headerBackTitle: s.cancel }} />
         <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 120 }]} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => setStep('dates')} style={styles.rangeLine} accessibilityRole="button">
             <Ionicons name="calendar-outline" size={18} color={colors.primary} />
@@ -275,7 +407,46 @@ export default function BlockDatesScreen() {
           </Pressable>
           {error && <ErrorBanner message={error} />}
 
-          {mode === 'offline' ? (
+          {isPrice ? (
+            <>
+              {nowRange && <Text style={[typography.bodyMuted, { marginTop: spacing.sm }]}>{s.nowPrice(nowRange)}</Text>}
+              <View style={{ marginTop: spacing.md }}>
+                <TextField label={s.newPrice(currency)} value={priceInput} onChangeText={setPriceInput} keyboardType="decimal-pad" editable={!closeNights} placeholder={nowRange ? undefined : '650'} />
+                <TextField label={s.minNights} value={minInput} onChangeText={setMinInput} keyboardType="number-pad" placeholder="2" />
+                <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.minNightsHint}</Text>
+              </View>
+              <Pressable onPress={() => setCloseNights((c) => !c)} style={styles.closeRow} accessibilityRole="checkbox" accessibilityState={{ checked: closeNights }}>
+                <Checkbox checked={closeNights} onChange={setCloseNights} label={s.closeNights} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[typography.body, { fontWeight: '600' }]}>{s.closeNights}</Text>
+                  <Text style={typography.caption}>{s.closeHint}</Text>
+                </View>
+              </Pressable>
+              {properties.filter((p) => sameCurrency(p.id)).length > 1 && (
+                <>
+                  <Text style={styles.cap}>{s.which}</Text>
+                  <View style={styles.box}>
+                    {properties.filter((p) => sameCurrency(p.id)).map((p, i) => {
+                      const on = selectedIds.includes(p.id);
+                      return (
+                        <Pressable
+                          key={p.id}
+                          onPress={() => setSelectedIds((ids) => (on ? ids.filter((x) => x !== p.id) : [...ids, p.id]))}
+                          style={[styles.row, i > 0 && styles.rowDivider]}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: on }}
+                        >
+                          <View style={[styles.check, on && styles.checkOn]}>{on && <Ionicons name="checkmark" size={16} color={colors.onPrimary} />}</View>
+                          <Text style={[typography.body, { fontWeight: '600', flex: 1 }]} numberOfLines={1}>{p.name}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  {properties.some((p) => !sameCurrency(p.id)) && <Text style={[typography.caption, { marginTop: spacing.xs }]}>{s.sameCurrency(currency)}</Text>}
+                </>
+              )}
+            </>
+          ) : mode === 'offline' ? (
             <>
               <Text style={styles.cap}>{s.property}</Text>
               <Text style={[typography.body, { fontWeight: '600', marginBottom: spacing.md }]}>{primary?.name}</Text>
@@ -331,20 +502,25 @@ export default function BlockDatesScreen() {
           )}
 
           <View style={styles.channels}>
-            <Ionicons name="lock-closed-outline" size={18} color={colors.green700} />
+            <Ionicons name={isPrice ? 'pricetag-outline' : 'lock-closed-outline'} size={18} color={colors.green700} />
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={[typography.body, { fontWeight: '600', color: colors.green700 }]}>{anyConnected ? s.channelsOn : s.channelsIcal}</Text>
-              <Text style={[typography.caption, { color: colors.green700 }]}>{anyConnected ? s.channelsOnBody : s.channelsIcalBody}</Text>
+              <Text style={[typography.body, { fontWeight: '600', color: colors.green700 }]}>
+                {isPrice ? (anyConnected ? s.pricesOn : s.pricesLocal) : anyConnected ? s.channelsOn : s.channelsIcal}
+              </Text>
+              <Text style={[typography.caption, { color: colors.green700 }]}>
+                {isPrice ? (anyConnected ? s.pricesOnBody : s.pricesLocalBody) : anyConnected ? s.channelsOnBody : s.channelsIcalBody}
+              </Text>
             </View>
           </View>
         </ScrollView>
         <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
           <Button
-            label={mode === 'offline' ? s.saveBooking : s.blockN(nights)}
+            label={mode === 'offline' ? s.saveBooking : isPrice ? s.savePrices(nights) : s.blockN(nights)}
             onPress={save}
             loading={busy}
-            disabled={busy || (mode === 'block' && !selectedIds.length)}
+            disabled={busy || (mode !== 'offline' && !selectedIds.length)}
           />
+          {isPrice && <Button label={s.resetPrice} variant="outline" onPress={resetPrices} disabled={busy} style={{ marginTop: spacing.sm }} />}
         </View>
       </Screen>
     );
@@ -363,7 +539,7 @@ export default function BlockDatesScreen() {
                 active={p.id === primaryId}
                 onPress={() => {
                   setPrimaryId(p.id);
-                  if (mode === 'block') setSelectedIds([p.id]);
+                  if (mode !== 'offline') setSelectedIds([p.id]);
                 }}
               />
             ))}
@@ -395,11 +571,14 @@ export default function BlockDatesScreen() {
         </View>
         <View style={styles.grid}>
           {cells.map((iso, i) => {
-            if (!iso) return <View key={`e${i}`} style={styles.cell} />;
+            if (!iso) return <View key={`e${i}`} style={[styles.cell, isPrice && styles.cellPrice]} />;
             const past = iso < today;
             const isStart = iso === start;
-            const isEnd = iso === end;
-            const inRange = !!start && !!end && iso > start && iso < end;
+            // Change prices: the last night is the end mark (the range is nights, not a stay).
+            const shownEnd = isPrice ? (end && nights > 1 ? addDaysIso(end, -1) : null) : end;
+            const isEnd = iso === shownEnd;
+            const inRange = !!start && !!shownEnd && iso > start && iso < shownEnd;
+            const dayRate = isPrice ? monthRates[iso] : undefined;
             const color = nightColor[iso];
             const prevColor = nightColor[addDaysIso(iso, -1)];
             return (
@@ -407,26 +586,31 @@ export default function BlockDatesScreen() {
                 key={iso}
                 disabled={past}
                 onPress={() => pick(iso)}
-                style={styles.cell}
+                style={[styles.cell, isPrice && styles.cellPrice]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isStart || isEnd, disabled: past }}
                 accessibilityLabel={fd(iso)}
               >
                 {/* Who is there: a bar from the middle of the arrival day to the middle of the departure day. */}
                 {(color || prevColor) && (
-                  <View style={[styles.stayBar, { start: color && !prevColor ? '50%' : 0, end: !color ? '50%' : 0, backgroundColor: color ?? prevColor }]} />
+                  <View style={[styles.stayBar, isPrice && { top: 9 }, { start: color && !prevColor ? '50%' : 0, end: !color ? '50%' : 0, backgroundColor: color ?? prevColor }]} />
                 )}
-                {(inRange || (isStart && end) || isEnd) && (
-                  <View style={[styles.rangeBg, { start: isStart ? '50%' : 0, end: isEnd ? '50%' : 0 }]} />
+                {(inRange || (isStart && shownEnd) || isEnd) && (
+                  <View style={[styles.rangeBg, isPrice && { top: 4, bottom: undefined, height: 34 }, { start: isStart ? '50%' : 0, end: isEnd ? '50%' : 0 }]} />
                 )}
-                <View style={[styles.day, (isStart || isEnd) && styles.daySel, iso === today && !(isStart || isEnd) && styles.dayToday]}>
+                <View style={[styles.day, isPrice && styles.dayPriceMode, (isStart || isEnd) && styles.daySel, iso === today && !(isStart || isEnd) && styles.dayToday]}>
                   <Text style={[styles.dayText, past && styles.dayPast, (isStart || isEnd) && styles.dayTextSel]}>{parseDateOnly(iso).getDate()}</Text>
                 </View>
+                {dayRate && !past && (
+                  <Text style={[styles.dayPrice, dayRate.stopSell && { color: colors.danger }]} numberOfLines={1}>
+                    {dayRate.stopSell ? '×' : dayRate.rate != null ? Math.round(dayRate.rate) : ''}
+                  </Text>
+                )}
               </Pressable>
             );
           })}
         </View>
-        <Text style={[typography.caption, { marginTop: spacing.md }]}>{s.pickHint}</Text>
+        <Text style={[typography.caption, { marginTop: spacing.md }]}>{isPrice ? s.pickHintPrice : s.pickHint}</Text>
         {error && <View style={{ marginTop: spacing.md }}><ErrorBanner message={error} /></View>}
       </ScrollView>
 
@@ -436,7 +620,17 @@ export default function BlockDatesScreen() {
             {start && end ? rangeLabel : start ? fd(start) : s.pickFirst}
           </Text>
           <Text style={typography.caption} numberOfLines={1}>
-            {start && end ? `${s.nights(nights)} · ${s.opensAgain(fd(end, { weekday: false }))}` : start ? s.pickEnd : ' '}
+            {isPrice
+              ? start && end
+                ? awaitingEnd
+                  ? s.pickLastPrice
+                  : s.nights(nights)
+                : ' '
+              : start && end
+                ? `${s.nights(nights)} · ${s.opensAgain(fd(end, { weekday: false }))}`
+                : start
+                  ? s.pickEnd
+                  : ' '}
           </Text>
         </View>
         <Button label={s.next} onPress={goDetails} disabled={!start || !end || busy || !primaryId} loading={busy} style={{ minWidth: 110 }} />
@@ -461,6 +655,10 @@ const styles = StyleSheet.create({
   dayText: { fontSize: 15, color: colors.ink, fontVariant: ['tabular-nums'] },
   dayTextSel: { color: colors.onPrimary, fontWeight: '600' },
   dayPast: { color: colors.inkFaint, opacity: 0.6 },
+  cellPrice: { height: 56, justifyContent: 'flex-start', paddingTop: 4 },
+  dayPriceMode: { width: 34, height: 34, borderRadius: 17 },
+  dayPrice: { position: 'absolute', bottom: 3, fontSize: 10, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  closeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingVertical: spacing.md },
   footer: {
     position: 'absolute',
     left: 0,

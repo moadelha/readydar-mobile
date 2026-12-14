@@ -792,6 +792,36 @@ export interface PropertyStatusItem {
  * DIRECT — online check-in flow) or a synced `ExternalReservation`
  * (source AIRBNB / BOOKING_COM, via iCal).
  */
+export type ChannelRequestKind = 'RESERVATION_REQUEST' | 'INQUIRY' | 'ALTERATION_REQUEST';
+export type ChannelRequestStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'PREAPPROVED' | 'OFFER_SENT' | 'ANSWERED_ELSEWHERE' | 'EXPIRED';
+export type DeclineReason = 'dates_not_available' | 'not_a_good_fit' | 'waiting_for_better_reservation' | 'not_comfortable';
+export type ChannelRequestAnswer =
+  | { action: 'accept' }
+  | { action: 'decline'; reason: DeclineReason; messageToGuest?: string }
+  | { action: 'preapprove' }
+  | { action: 'special_offer'; totalPrice: number };
+
+/** An Airbnb request waiting for the host — mirrors the server's ChannelRequestsService view. */
+export interface ChannelRequest {
+  id: string;
+  kind: ChannelRequestKind;
+  status: ChannelRequestStatus;
+  guestName: string | null;
+  checkIn: string | null;
+  checkOut: string | null;
+  guests: number | null;
+  /** The host's payout, not the guest's total. */
+  amount: number | null;
+  currency: string | null;
+  expiresAt: string | null;
+  receivedAt: string;
+  property: { id: string; name: string };
+  /** The guest conversation in ReadyDar, when there is one. */
+  threadId: string | null;
+  /** What can still be answered (empty once answered). */
+  answers: ChannelRequestAnswer['action'][];
+}
+
 export interface CalendarEvent {
   id: string;
   kind: 'CLEANING' | 'GUEST_STAY';
@@ -1468,6 +1498,21 @@ export const api = {
       request<RatesCalendar>(`/properties/${propertyId}/rates?from=${from}&days=${days}${roomTypeId ? `&roomTypeId=${roomTypeId}` : ''}`, { token }),
     apply: (propertyId: string, changes: { from: string; to: string; price?: number | null; stopSell?: boolean; roomTypeId?: string }[], token: string) =>
       request<unknown>(`/properties/${propertyId}/rates`, { method: 'PUT', body: { changes }, token }),
+    /** Change prices on several nights at once (one range): price, minimum stay, closed. Pro plans, managers. */
+    applyRange: (
+      propertyId: string,
+      change: { from: string; to: string; price?: number | null; minStay?: number | null; stopSell?: boolean },
+      token: string,
+    ) => request<unknown>(`/properties/${propertyId}/rates`, { method: 'PUT', body: { changes: [change] }, token }),
+    /** Back to the property's usual price and minimum stay on these nights (to = last night). */
+    reset: (propertyId: string, from: string, to: string, token: string) =>
+      request<unknown>(`/properties/${propertyId}/rates`, { method: 'DELETE', body: { from, to }, token }),
+  },
+  /** Pro: Airbnb requests waiting for the host (a request to book, an inquiry, a change of dates). */
+  channelOps: {
+    pendingRequests: (token: string) => request<ChannelRequest[]>('/channel-ops/requests', { token }),
+    answerRequest: (id: string, answer: ChannelRequestAnswer, token: string) =>
+      request<ChannelRequest>(`/channel-ops/requests/${id}/answer`, { method: 'POST', body: answer, token }),
   },
   /** Automatic pricing (Pro and Hostel plans). */
   autoPricing: {

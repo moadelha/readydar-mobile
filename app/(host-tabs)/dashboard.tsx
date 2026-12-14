@@ -52,6 +52,7 @@ import { Dict } from '@/lib/i18n/dictionary';
 import { FirstRun } from '@/components/first-run';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { useHostAccess } from '@/lib/access';
+import { ChannelRequestsCard } from '@/components/channel-requests';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { TimeRequestRow, shiftTime, timeSlots } from '@/components/time-request';
@@ -836,6 +837,9 @@ function HostDashboardScreen() {
                 </View>
               )}
             </Reveal>
+
+            {/* Airbnb requests waiting for an answer (Pro): pre-approve an inquiry right here. */}
+            <ChannelRequestsCard />
 
             {/* ---------------------------------------------------------- */}
             {/* Next check-ins                                              */}
