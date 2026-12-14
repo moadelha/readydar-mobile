@@ -211,8 +211,10 @@ export function PropertyRow({
   showChevron?: boolean;
 }) {
   const { a11y } = useSetupStrings();
-  const body = (
-    <View style={styles.row}>
+  // The tappable part: photo, text, chevron. Side buttons and the ✕ sit
+  // beside it, never inside it (a button can't contain another button).
+  const main = (
+    <>
       <View>
         <PropertyThumb photoUrl={photoUrl} size={56} />
         {topBadge && (
@@ -250,8 +252,12 @@ export function PropertyRow({
         )}
       </View>
 
-      {right}
       {showChevron && <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />}
+    </>
+  );
+  const side = (
+    <>
+      {right}
       {onDismiss && (
         // Generous hitSlop: a deliberately small mark sitting on a row that
         // is itself tappable.
@@ -259,14 +265,35 @@ export function PropertyRow({
           <Ionicons name="close" size={15} color={colors.inkFaint} />
         </Pressable>
       )}
-    </View>
+    </>
   );
 
-  if (!onPress) return <View style={styles.rowCard}>{body}</View>;
+  if (!onPress) {
+    return (
+      <View style={[styles.rowCard, styles.row]}>
+        {main}
+        {side}
+      </View>
+    );
+  }
+  // Nothing beside it: the whole card is the button, as before.
+  if (!right && !onDismiss) {
+    return (
+      <AnimatedPressable onPress={onPress} scaleTo={0.985} style={[styles.rowCard, styles.row]}>
+        {main}
+      </AnimatedPressable>
+    );
+  }
   return (
-    <AnimatedPressable onPress={onPress} scaleTo={0.985} style={styles.rowCard}>
-      {body}
-    </AnimatedPressable>
+    <View style={[styles.rowCard, styles.row]}>
+      {/* AnimatedPressable styles an inner view, so the flex goes on a wrapper. */}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <AnimatedPressable onPress={onPress} scaleTo={0.985} style={styles.row}>
+          {main}
+        </AnimatedPressable>
+      </View>
+      {side}
+    </View>
   );
 }
 
