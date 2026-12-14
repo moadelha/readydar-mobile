@@ -42,7 +42,12 @@ export const SOURCE_LABEL: Record<string, string> = {
 export function sourceShortLabel(event: CalendarEvent, t: Dict): string {
   if (event.isBlocked) return t.calendarHost.legendBlocked;
   if (!event.source) return t.sourceLabel.DIRECT;
-  return t.sourceLabel[event.source as keyof Dict['sourceLabel']] ?? event.source;
+  const known = t.sourceLabel[event.source as keyof Dict['sourceLabel']];
+  if (known) return known;
+  // A channel the app has no name for yet (OTHER_CHANNEL: Expedia and the like): the server's
+  // own label from the title ("Name · Expedia reservation"), never the raw code.
+  const parts = event.title.split(' · ');
+  return parts.length > 1 ? parts[parts.length - 1] : event.title;
 }
 
 /**
@@ -81,6 +86,9 @@ export function eventGuestName(event: CalendarEvent): string | null {
   if (event.kind === 'CLEANING') return event.title;
   const parts = event.title.split(' · ');
   if (parts.length > 1) return parts[0].trim() || null;
+  // A booking taken outside the channels keeps the guest's name in its note
+  // (the calendar's "Booking taken outside" form puts it there).
+  if (event.source === 'MANUAL' && !event.isBlocked && event.note?.trim()) return event.note.trim().split('\n')[0].slice(0, 40);
   // A single-part title is a real name for a direct stay, but for anything
   // synced it's the platform label standing in for a name we never got.
   if (event.source && event.source !== 'DIRECT') return null;

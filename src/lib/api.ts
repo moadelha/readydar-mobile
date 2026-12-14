@@ -553,6 +553,8 @@ export interface Property {
   defaultServiceType?: string | null;
   /** Set only when this property was imported from an Airbnb listing via Hospitable Connect — see HospitablePropertySyncService on the backend. Name/address/room counts on a synced property are overwritten on every re-sync, so they should be edited on Airbnb, not here. */
   hospitableListingId?: string | null;
+  /** Set when the property is connected to Airbnb/Booking.com through ReadyDar: blocks close there within minutes. */
+  channexPropertyId?: string | null;
 }
 
 /**
@@ -1656,6 +1658,20 @@ export const api = {
       payload: { isBlocked?: boolean; nightlyRate?: number | null; note?: string },
       token: string,
     ) => request<any>(`/properties/reservations/${reservationId}`, { method: 'PATCH', body: payload, token }),
+    /**
+     * Blocks nights on the calendar, or records a booking taken outside the
+     * channels: with a nightlyRate it's a booking, without one a plain block.
+     * Either way the nights close on the connected channels and the ReadyDar
+     * calendar feed. A block may sit on nights a guest already has; a booking may not.
+     */
+    createManualReservation: (
+      propertyId: string,
+      payload: { checkIn: string; checkOut: string; nightlyRate?: number; note?: string },
+      token: string,
+    ) => request<{ id: string }>(`/properties/${propertyId}/reservations/manual`, { method: 'POST', body: payload, token }),
+    /** Removes a reservation or block (a block made in ReadyDar: the nights open again). */
+    deleteReservation: (reservationId: string, token: string) =>
+      request<{ success: boolean }>(`/properties/reservations/${reservationId}/cancel`, { method: 'POST', token }),
     /** One shared rental-contract setting for the whole host account (not per property) — see PropertiesController#getContract/setContract on the backend. */
     getContract: (token: string) =>
       request<{ contractSigningRequired: boolean; contractTemplate: string | null }>('/properties/contract', { token }),

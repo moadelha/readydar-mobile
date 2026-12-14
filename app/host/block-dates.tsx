@@ -1,0 +1,498 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { Text } from '@/components/text';
+import { Screen, TextField, Chip, ErrorBanner } from '@/components/ui';
+import { Button } from '@/components/Button';
+import { useAuth, ApiError } from '@/lib/auth-context';
+import { api, CalendarEvent, Property } from '@/lib/api';
+import { useLanguage } from '@/lib/i18n/language-context';
+import { useToast } from '@/lib/toast';
+import { colors, radius, spacing, typography } from '@/theme';
+import { rtlFlip } from '@/lib/rtl';
+import { formatDay } from '@/lib/dates';
+import {
+  addDaysIso,
+  dateLocale,
+  eventAccentColor,
+  parseDateOnly,
+  todayIso,
+  weekdayLetters,
+  ymd,
+} from '@/lib/calendar-visuals';
+import { useBlockStrings, REASON_KEYS, ReasonKey, ALL_REASON_LABELS } from '@/lib/i18n/block-strings';
+
+/**
+ * Block nights on one or more properties, or record a booking taken outside
+ * the channels — picked on a calendar that shows who is already there.
+ *
+ * Params: propertyId (preselected), start (first night), mode ('block' |
+ * 'offline'), and for "Change dates" on an existing entry: replaceId (the
+ * reservation it replaces), end, note. A date change saves the new entry
+ * first and then removes the old one, so a failure never leaves the nights open.
+ */
+type Mode = 'block' | 'offline';
+
+function nightsBetween(a: string, b: string) {
+  return Math.round((parseDateOnly(b).getTime() - parseDateOnly(a).getTime()) / 86_400_000);
+}
+
+/** A stay on a property overlapping the nights [start, end). */
+function overlapping(events: CalendarEvent[], propertyId: string, start: string, end: string, ignoreId?: string) {
+  return events.filter(
+    (e) =>
+      e.kind === 'GUEST_STAY' &&
+      e.propertyId === propertyId &&
+      e.reservationId !== ignoreId &&
+      e.date.slice(0, 10) < end &&
+      (e.endDate || e.date).slice(0, 10) > start,
+  );
+}
+
+/** Reads a saved note ("Repairs · plumber Tuesday") back into its reason and free text. */
+function splitNote(note: string | undefined): { reason: ReasonKey | null; text: string } {
+  if (!note) return { reason: null, text: '' };
+  const [head, ...rest] = note.split(' · ');
+  for (const k of REASON_KEYS) if (ALL_REASON_LABELS[k].includes(head)) return { reason: k, text: rest.join(' · ') };
+  return { reason: null, text: note };
+}
+
+export default function BlockDatesScreen() {
+  const params = useLocalSearchParams<{ propertyId?: string; start?: string; end?: string; mode?: string; replaceId?: string; note?: string }>();
+  const mode: Mode = params.mode === 'offline' ? 'offline' : 'block';
+  const replaceId = params.replaceId || undefined;
+  const { session } = useAuth();
+  const router = useRouter();
+  const toast = useToast();
+  const insets = useSafeAreaInsets();
+  const { lang } = useLanguage();
+  const s = useBlockStrings();
+  const locale = dateLocale(lang);
+  const today = todayIso();
+  /** A YYYY-MM-DD day in words, read as a local date (not UTC midnight). */
+  const fd = (iso: string, _lang?: unknown, opts?: { weekday?: boolean }) => formatDay(parseDateOnly(iso), lang, opts);
+
+  const [properties, setProperties] = useState<Property[]>([]);
+  const [primaryId, setPrimaryId] = useState<string | null>(params.propertyId || null);
+  const initialStart = params.start && params.start >= today ? params.start : null;
+  const [start, setStart] = useState<string | null>(initialStart);
+  const [end, setEnd] = useState<string | null>(initialStart && params.end && params.end > initialStart ? params.end : null);
+  const [view, setView] = useState(() => {
+    const d = parseDateOnly(initialStart ?? today);
+    return { year: d.getFullYear(), month: d.getMonth() };
+  });
+  const [monthEvents, setMonthEvents] = useState<CalendarEvent[]>([]);
+  const [step, setStep] = useState<'dates' | 'details'>('dates');
+  const [rangeEvents, setRangeEvents] = useState<CalendarEvent[]>([]);
+  const saved = useMemo(() => splitNote(params.note), [params.note]);
+  const [reason, setReason] = useState<ReasonKey | null>(saved.reason);
+  const [note, setNote] = useState(saved.text);
+  const [guestName, setGuestName] = useState(mode === 'offline' ? saved.text : '');
+  const [rate, setRate] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>(params.propertyId ? [params.propertyId] : []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!session) return;
+    api.properties.listMine(session.accessToken).then((list) => {
+      setProperties(list);
+      setPrimaryId((id) => id ?? list[0]?.id ?? null);
+      setSelectedIds((ids) => (ids.length ? ids : list[0] ? [list[0].id] : []));
+    }).catch(() => setError(s.error));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  const primary = properties.find((p) => p.id === primaryId) ?? null;
+
+  // Outside bookings: the property's own price, when it's in MAD (what stays are recorded in).
+  useEffect(() => {
+    if (mode !== 'offline' || !primary) return;
+    if (primary.nightlyRate != null && (primary.currency ?? 'MAD') === 'MAD') setRate(String(Number(primary.nightlyRate)));
+  }, [mode, primary]);
+
+  // Who's already there, for the month on screen (a few days either side, for stays crossing the edges).
+  const loadMonth = useCallback(async () => {
+    if (!session) return;
+    const from = addDaysIso(ymd(view.year, view.month, 1), -7);
+    const to = addDaysIso(ymd(view.year, view.month + 1, 0), 7);
+    try {
+      setMonthEvents(await api.properties.getCalendar(from, to, session.accessToken));
+    } catch {
+      /* The calendar still works without the colours. */
+    }
+  }, [session, view]);
+  useEffect(() => {
+    loadMonth();
+  }, [loadMonth]);
+
+  const cells = useMemo(() => {
+    const first = new Date(view.year, view.month, 1);
+    const lead = (first.getDay() + 6) % 7;
+    const days = new Date(view.year, view.month + 1, 0).getDate();
+    const out: (string | null)[] = Array(lead).fill(null);
+    for (let d = 1; d <= days; d++) out.push(ymd(view.year, view.month, d));
+    while (out.length % 7) out.push(null);
+    return out;
+  }, [view]);
+
+  /** The colour of the stay on a night of the chosen property, if any. */
+  const nightColor = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!primaryId) return map;
+    for (const e of monthEvents) {
+      if (e.kind !== 'GUEST_STAY' || e.propertyId !== primaryId || e.reservationId === replaceId) continue;
+      for (let d = e.date.slice(0, 10); d < (e.endDate || e.date).slice(0, 10); d = addDaysIso(d, 1)) map[d] = eventAccentColor(e);
+    }
+    return map;
+  }, [monthEvents, primaryId, replaceId]);
+
+  function pick(iso: string) {
+    setError(null);
+    if (!start || end || iso <= start) {
+      setStart(iso);
+      setEnd(null);
+    } else setEnd(iso);
+  }
+
+  function shortcut(kind: 'tonight' | 'weekend' | 'next7') {
+    setError(null);
+    let a = today;
+    let b = addDaysIso(today, 1);
+    if (kind === 'next7') b = addDaysIso(today, 7);
+    if (kind === 'weekend') {
+      const dow = parseDateOnly(today).getDay(); // 0 Sunday … 6 Saturday
+      if (dow === 6) b = addDaysIso(today, 1); // Saturday: tonight, open Sunday
+      else {
+        a = addDaysIso(today, (5 - dow + 7) % 7); // the coming Friday (today if Friday)
+        b = addDaysIso(a, 2);
+      }
+    }
+    setStart(a);
+    setEnd(b);
+    const d = parseDateOnly(a);
+    setView({ year: d.getFullYear(), month: d.getMonth() });
+  }
+
+  function shiftMonth(delta: number) {
+    setView((v) => {
+      const d = new Date(v.year, v.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  }
+
+  async function goDetails() {
+    if (!session || !start || !end) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const list = await api.properties.getCalendar(start, addDaysIso(end, -1), session.accessToken);
+      setRangeEvents(list);
+      if (mode === 'offline' && primaryId) {
+        const clash = overlapping(list, primaryId, start, end, replaceId)[0];
+        if (clash) {
+          setError(s.alreadyTaken(fd(clash.date.slice(0, 10), lang), fd((clash.endDate || clash.date).slice(0, 10), lang)));
+          return;
+        }
+      }
+      if (mode === 'block' && primaryId && !selectedIds.includes(primaryId)) setSelectedIds((ids) => [primaryId, ...ids]);
+      setStep('details');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : s.error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!session || !start || !end) return;
+    setError(null);
+    const ids = mode === 'offline' ? (primaryId ? [primaryId] : []) : selectedIds;
+    if (!ids.length) return setError(s.pickOne);
+    let nightlyRate: number | undefined;
+    let text: string | undefined;
+    if (mode === 'offline') {
+      nightlyRate = Number(rate.replace(',', '.'));
+      if (!rate.trim() || Number.isNaN(nightlyRate) || nightlyRate < 0) return setError(s.rateRequired);
+      text = guestName.trim() || undefined;
+    } else {
+      text = [reason ? s.reasons[reason] : null, note.trim() || null].filter(Boolean).join(' · ') || undefined;
+    }
+    setBusy(true);
+    const failed: string[] = [];
+    let lastError: string | null = null;
+    for (const id of ids) {
+      try {
+        await api.properties.createManualReservation(id, { checkIn: start, checkOut: end, nightlyRate, note: text }, session.accessToken);
+      } catch (err) {
+        failed.push(properties.find((p) => p.id === id)?.name ?? id);
+        lastError = err instanceof ApiError ? err.message : s.error;
+      }
+    }
+    // A date change: the old entry goes only once the new one is saved.
+    if (replaceId && failed.length < ids.length) {
+      try {
+        await api.properties.deleteReservation(replaceId, session.accessToken);
+      } catch {
+        /* Both stay on the calendar; the host can remove the old one. */
+      }
+    }
+    setBusy(false);
+    if (failed.length === ids.length) {
+      setError(lastError ?? s.error);
+      return;
+    }
+    if (failed.length) toast.show(s.someFailed(failed.join(', ')), 'error');
+    else toast.show(replaceId ? s.datesChanged : mode === 'offline' ? s.bookingSaved : s.blocked(ids.length), 'success');
+    if (router.canGoBack()) router.back();
+    else router.replace('/(host-tabs)/calendar');
+  }
+
+  const nights = start && end ? nightsBetween(start, end) : 0;
+  const rangeLabel = start && end ? s.range(fd(start, lang), fd(end, lang)) : '';
+  const monthTitle = new Date(view.year, view.month, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
+  const title = mode === 'offline' ? s.offlineTitle : s.blockTitle;
+  const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id)));
+  const anyConnected = chosen.some((p) => !!p.channexPropertyId);
+
+  if (step === 'details' && start && end) {
+    return (
+      <Screen edges={['bottom']}>
+        <Stack.Screen options={{ headerShown: true, title: mode === 'offline' ? s.offlineTitle : s.blockN(nights), headerBackTitle: s.cancel }} />
+        <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 120 }]} keyboardShouldPersistTaps="handled">
+          <Pressable onPress={() => setStep('dates')} style={styles.rangeLine} accessibilityRole="button">
+            <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+            <Text style={[typography.body, { flex: 1, fontWeight: '600' }]}>{rangeLabel}</Text>
+            <Text style={styles.link}>{s.change}</Text>
+          </Pressable>
+          {error && <ErrorBanner message={error} />}
+
+          {mode === 'offline' ? (
+            <>
+              <Text style={styles.cap}>{s.property}</Text>
+              <Text style={[typography.body, { fontWeight: '600', marginBottom: spacing.md }]}>{primary?.name}</Text>
+              <TextField label={s.guestName} value={guestName} onChangeText={setGuestName} placeholder={s.guestNamePlaceholder} autoCapitalize="words" />
+              <TextField label={`${s.rate} (MAD)`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
+              <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.rateHint}</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.cap}>{s.why}</Text>
+              <View style={styles.wrap}>
+                {REASON_KEYS.map((k) => (
+                  <Chip key={k} label={s.reasons[k]} active={reason === k} onPress={() => setReason(reason === k ? null : k)} />
+                ))}
+              </View>
+              <View style={{ marginTop: spacing.md }}>
+                <TextField label={s.note} value={note} onChangeText={setNote} placeholder={s.notePlaceholder} autoCapitalize="sentences" maxLength={300} />
+              </View>
+
+              {properties.length > 1 && !replaceId && (
+                <>
+                  <Text style={styles.cap}>{s.which}</Text>
+                  <View style={styles.box}>
+                    {properties.map((p, i) => {
+                      const on = selectedIds.includes(p.id);
+                      const clash = overlapping(rangeEvents, p.id, start, end)[0];
+                      return (
+                        <Pressable
+                          key={p.id}
+                          onPress={() => setSelectedIds((ids) => (on ? ids.filter((x) => x !== p.id) : [...ids, p.id]))}
+                          style={[styles.row, i > 0 && styles.rowDivider]}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: on }}
+                        >
+                          <View style={[styles.check, on && styles.checkOn]}>{on && <Ionicons name="checkmark" size={16} color={colors.onPrimary} />}</View>
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={1}>{p.name}</Text>
+                            {clash ? (
+                              <Text style={styles.warn}>
+                                {s.busy(fd(clash.date.slice(0, 10), lang, { weekday: false }), fd((clash.endDate || clash.date).slice(0, 10), lang, { weekday: false }))}
+                              </Text>
+                            ) : (
+                              <Text style={typography.caption}>{s.freeAll(nights)}</Text>
+                            )}
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
+            </>
+          )}
+
+          <View style={styles.channels}>
+            <Ionicons name="lock-closed-outline" size={18} color={colors.green700} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[typography.body, { fontWeight: '600', color: colors.green700 }]}>{anyConnected ? s.channelsOn : s.channelsIcal}</Text>
+              <Text style={[typography.caption, { color: colors.green700 }]}>{anyConnected ? s.channelsOnBody : s.channelsIcalBody}</Text>
+            </View>
+          </View>
+        </ScrollView>
+        <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
+          <Button
+            label={mode === 'offline' ? s.saveBooking : s.blockN(nights)}
+            onPress={save}
+            loading={busy}
+            disabled={busy || (mode === 'block' && !selectedIds.length)}
+          />
+        </View>
+      </Screen>
+    );
+  }
+
+  return (
+    <Screen edges={['bottom']}>
+      <Stack.Screen options={{ headerShown: true, title, headerBackTitle: s.cancel }} />
+      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 140 }]}>
+        {properties.length > 1 && !replaceId && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm, paddingBottom: spacing.sm }}>
+            {properties.map((p) => (
+              <Chip
+                key={p.id}
+                label={p.name}
+                active={p.id === primaryId}
+                onPress={() => {
+                  setPrimaryId(p.id);
+                  if (mode === 'block') setSelectedIds([p.id]);
+                }}
+              />
+            ))}
+          </ScrollView>
+        )}
+        {(properties.length <= 1 || replaceId) && primary && <Text style={[typography.bodyMuted, { marginBottom: spacing.sm }]}>{primary.name}</Text>}
+
+        {!replaceId && (
+          <View style={styles.wrap}>
+            <Chip label={s.tonight} active={false} onPress={() => shortcut('tonight')} />
+            <Chip label={s.weekend} active={false} onPress={() => shortcut('weekend')} />
+            <Chip label={s.next7} active={false} onPress={() => shortcut('next7')} />
+          </View>
+        )}
+
+        <View style={styles.monthBar}>
+          <Pressable onPress={() => shiftMonth(-1)} hitSlop={10} style={styles.nav} accessibilityRole="button">
+            <Ionicons name="chevron-back" size={20} color={colors.ink} style={rtlFlip} />
+          </Pressable>
+          <Text style={[typography.h3, { textTransform: 'capitalize' }]}>{monthTitle}</Text>
+          <Pressable onPress={() => shiftMonth(1)} hitSlop={10} style={styles.nav} accessibilityRole="button">
+            <Ionicons name="chevron-forward" size={20} color={colors.ink} style={rtlFlip} />
+          </Pressable>
+        </View>
+        <View style={{ flexDirection: 'row' }}>
+          {weekdayLetters(locale).map((w, i) => (
+            <Text key={i} style={styles.weekday}>{w}</Text>
+          ))}
+        </View>
+        <View style={styles.grid}>
+          {cells.map((iso, i) => {
+            if (!iso) return <View key={`e${i}`} style={styles.cell} />;
+            const past = iso < today;
+            const isStart = iso === start;
+            const isEnd = iso === end;
+            const inRange = !!start && !!end && iso > start && iso < end;
+            const color = nightColor[iso];
+            const prevColor = nightColor[addDaysIso(iso, -1)];
+            return (
+              <Pressable
+                key={iso}
+                disabled={past}
+                onPress={() => pick(iso)}
+                style={styles.cell}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isStart || isEnd, disabled: past }}
+                accessibilityLabel={fd(iso, lang)}
+              >
+                {/* Who is there: a bar from the middle of the arrival day to the middle of the departure day. */}
+                {(color || prevColor) && (
+                  <View style={[styles.stayBar, { start: color && !prevColor ? '50%' : 0, end: !color ? '50%' : 0, backgroundColor: color ?? prevColor }]} />
+                )}
+                {(inRange || (isStart && end) || isEnd) && (
+                  <View style={[styles.rangeBg, { start: isStart ? '50%' : 0, end: isEnd ? '50%' : 0 }]} />
+                )}
+                <View style={[styles.day, (isStart || isEnd) && styles.daySel, iso === today && !(isStart || isEnd) && styles.dayToday]}>
+                  <Text style={[styles.dayText, past && styles.dayPast, (isStart || isEnd) && styles.dayTextSel]}>{parseDateOnly(iso).getDate()}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[typography.caption, { marginTop: spacing.md }]}>{s.pickHint}</Text>
+        {error && <View style={{ marginTop: spacing.md }}><ErrorBanner message={error} /></View>}
+      </ScrollView>
+
+      <View style={[styles.footer, styles.footerRow, { paddingBottom: spacing.md + insets.bottom }]}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={2}>
+            {start && end ? rangeLabel : start ? fd(start, lang) : s.pickFirst}
+          </Text>
+          <Text style={typography.caption} numberOfLines={1}>
+            {start && end ? `${s.nights(nights)} · ${s.opensAgain(fd(end, lang, { weekday: false }))}` : start ? s.pickEnd : ' '}
+          </Text>
+        </View>
+        <Button label={s.next} onPress={goDetails} disabled={!start || !end || busy || !primaryId} loading={busy} style={{ minWidth: 110 }} />
+      </View>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  body: { padding: spacing.lg },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  monthBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.md, marginBottom: spacing.xs },
+  nav: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  weekday: { flex: 1, textAlign: 'center', ...typography.caption, paddingVertical: 6 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  cell: { width: `${100 / 7}%`, height: 46, alignItems: 'center', justifyContent: 'center' },
+  stayBar: { position: 'absolute', top: 11, height: 24, opacity: 0.4 },
+  rangeBg: { position: 'absolute', top: 3, bottom: 3, backgroundColor: colors.green100 },
+  day: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  daySel: { backgroundColor: colors.primary },
+  dayToday: { borderWidth: 1.5, borderColor: colors.primary },
+  dayText: { fontSize: 15, color: colors.ink, fontVariant: ['tabular-nums'] },
+  dayTextSel: { color: colors.onPrimary, fontWeight: '600' },
+  dayPast: { color: colors.inkFaint, opacity: 0.6 },
+  footer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.white,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  footerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  rangeLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  link: { color: colors.green700, fontWeight: '600', fontSize: 14 },
+  cap: { ...typography.caption, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4, marginTop: spacing.lg, marginBottom: spacing.sm },
+  box: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, minHeight: 56 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  check: { width: 26, height: 26, borderRadius: 8, borderWidth: 1.5, borderColor: colors.lineStrong, alignItems: 'center', justifyContent: 'center' },
+  checkOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  warn: { ...typography.caption, color: colors.warning, fontWeight: '600' },
+  channels: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    alignItems: 'flex-start',
+    backgroundColor: colors.successBg,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginTop: spacing.lg,
+  },
+});

@@ -8,7 +8,7 @@ import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { BedPlan } from '@/components/bed-plan';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager, Alert } from 'react-native';
 import { Text } from '@/components/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -60,6 +60,7 @@ import { useLanguage } from '@/lib/i18n/language-context';
 import { Dict } from '@/lib/i18n/dictionary';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
+import { useBlockStrings } from '@/lib/i18n/block-strings';
 
 type CalendarView = 'LIST' | 'MONTH';
 
@@ -131,6 +132,12 @@ function CalendarScreen() {
   const { session } = useAuth();
   const router = useRouter();
   const toast = useToast();
+  const bs = useBlockStrings();
+  /** The "+ Add" choice: block dates, an outside booking, or a check-in link. */
+  const [addOpen, setAddOpen] = useState(false);
+  /** On a block made in ReadyDar, the booking controls stay folded away until the host says it's really a guest. */
+  const [convertOpen, setConvertOpen] = useState(false);
+  const isManualBlock = (ev: CalendarEvent) => ev.kind === 'GUEST_STAY' && ev.source === 'MANUAL' && !!ev.isBlocked;
   const { t, lang } = useLanguage();
   const locale = dateLocale(lang);
   const weekdayLabels = useMemo(() => weekdayLetters(locale), [locale]);
@@ -521,7 +528,56 @@ function CalendarScreen() {
   }
 
   /** Opens the event detail sheet, pre-filling the rate field with whatever's already saved on this reservation rather than leaving it blank next to a placeholder. */
+  /** The block / outside-booking screen, for the property being looked at. */
+  function openBlock(extra: { start?: string; mode?: 'offline' } = {}) {
+    const propertyId = propertyFilter && propertyFilter !== '__NONE__' ? propertyFilter : undefined;
+    router.push({ pathname: '/host/block-dates', params: { ...(propertyId ? { propertyId } : {}), ...extra } });
+  }
+
+  /** "Change dates" on a block or outside booking made in ReadyDar: the same screen, starting from its dates. */
+  function changeManualDates(ev: CalendarEvent) {
+    if (!ev.reservationId) return;
+    setSelectedEvent(null);
+    router.push({
+      pathname: '/host/block-dates',
+      params: {
+        propertyId: ev.propertyId,
+        start: ev.date.slice(0, 10),
+        end: (ev.endDate || ev.date).slice(0, 10),
+        replaceId: ev.reservationId,
+        note: ev.note ?? '',
+        ...(ev.isBlocked ? {} : { mode: 'offline' }),
+      },
+    });
+  }
+
+  /** Unblock (or delete an outside booking): the nights open again. */
+  function removeManual(ev: CalendarEvent) {
+    if (!session || !ev.reservationId) return;
+    Alert.alert(ev.isBlocked ? bs.unblockConfirm : bs.deleteConfirm, staySpanLabel(ev, t, locale), [
+      { text: bs.cancel, style: 'cancel' },
+      {
+        text: ev.isBlocked ? bs.unblock : bs.deleteBooking,
+        style: 'destructive',
+        onPress: async () => {
+          setSheetBusy(true);
+          try {
+            await api.properties.deleteReservation(ev.reservationId!, session.accessToken);
+            toast.show(ev.isBlocked ? bs.unblocked : bs.deleted, 'success');
+            setSelectedEvent(null);
+            load();
+          } catch (err) {
+            toast.show(err instanceof ApiError ? err.message : bs.error, 'error');
+          } finally {
+            setSheetBusy(false);
+          }
+        },
+      },
+    ]);
+  }
+
   function openEventSheet(ev: CalendarEvent) {
+    setConvertOpen(false);
     setRateInput(ev.nightlyRate != null ? String(ev.nightlyRate) : '');
     setGuestInput('');
     setSelectedEvent(ev);
@@ -652,15 +708,15 @@ function CalendarScreen() {
       <View style={styles.header}>
         <View style={styles.titleBar}>
           <Text style={typography.h1}>{t.calendarHost.title}</Text>
-          {/* Straight to a new check-in link, the only thing to add here. In the header it never covers a row. */}
+          {/* Block dates, an outside booking or a check-in link. In the header it never covers a row. */}
           <Pressable
-            onPress={() => router.push({ pathname: '/host/checkin/new', params: propertyFilter ? { propertyId: propertyFilter } : {} })}
+            onPress={() => setAddOpen(true)}
             style={({ pressed }) => [styles.addLink, pressed && { opacity: 0.85 }]}
             accessibilityRole="button"
-            accessibilityLabel={t.calendarHost.guestOnlineCheckIn}
+            accessibilityLabel={bs.addTitle}
           >
             <Ionicons name="add" size={18} color={colors.onPrimary} />
-            <Text style={styles.addLinkText}>{rds.addLink}</Text>
+            <Text style={styles.addLinkText}>{bs.add}</Text>
           </Pressable>
         </View>
         <View style={{ marginTop: spacing.sm }}>
@@ -722,6 +778,8 @@ function CalendarScreen() {
                         style={[styles.dayCell, d?.isToday && styles.dayCellToday]}
                         disabled={!d}
                         onPress={() => d && setSelectedDay(d.iso)}
+                        onLongPress={() => d && d.iso >= today && openBlock({ start: d.iso })}
+                        delayLongPress={350}
                       >
                         {d && (
                           <View style={[styles.dayNumberWrap, d.isToday && styles.dayNumberWrapToday]}>
@@ -960,6 +1018,18 @@ function CalendarScreen() {
             {selectedDay && (eventsByDay[selectedDay] ?? []).length === 0 && (
               <Text style={[typography.bodyMuted, { marginTop: spacing.sm }]}>{t.calendarHost.dayEmpty}</Text>
             )}
+            {selectedDay && selectedDay >= today && (
+              <Button
+                label={bs.blockFromDay}
+                variant="outline"
+                onPress={() => {
+                  const start = selectedDay;
+                  setSelectedDay(null);
+                  openBlock({ start });
+                }}
+                style={{ marginTop: spacing.md }}
+              />
+            )}
             <ScrollView style={{ maxHeight: 360, marginTop: spacing.sm }}>
               {(selectedDay ? eventsByDay[selectedDay] ?? [] : []).map((ev, i) => (
                 <Pressable
@@ -984,6 +1054,54 @@ function CalendarScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* "+ Add": what to put on the calendar */}
+      <Modal visible={addOpen} animationType="fade" transparent onRequestClose={() => setAddOpen(false)}>
+        <Pressable style={styles.sheetBackdrop} onPress={() => setAddOpen(false)}>
+          <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
+            <Text style={typography.h2}>{bs.addTitle}</Text>
+            <Text style={[typography.bodyMuted, { marginBottom: spacing.md }]}>
+              {properties.find((p) => p.id === propertyFilter)?.name ?? bs.allProperties}
+            </Text>
+            <View style={styles.addBox}>
+              {[
+                { icon: 'lock-closed-outline', title: bs.blockTitle, desc: bs.blockDesc, go: () => openBlock() },
+                { icon: 'person-outline', title: bs.offlineTitle, desc: bs.offlineDesc, go: () => openBlock({ mode: 'offline' }) },
+                {
+                  icon: 'link-outline',
+                  title: bs.linkTitle,
+                  desc: bs.linkDesc,
+                  go: () =>
+                    router.push({
+                      pathname: '/host/checkin/new',
+                      params: propertyFilter && propertyFilter !== '__NONE__' ? { propertyId: propertyFilter } : {},
+                    }),
+                },
+              ].map((o, i) => (
+                <Pressable
+                  key={o.title}
+                  onPress={() => {
+                    setAddOpen(false);
+                    o.go();
+                  }}
+                  style={({ pressed }) => [styles.addRow, i > 0 && styles.addRowDivider, pressed && { opacity: 0.6 }]}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.addIcon}>
+                    <Ionicons name={o.icon as any} size={18} color={colors.green700} />
+                  </View>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[typography.body, { fontWeight: '600' }]}>{o.title}</Text>
+                    <Text style={typography.caption}>{o.desc}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
+                </Pressable>
+              ))}
+            </View>
+            <Button label={bs.cancel} variant="outline" onPress={() => setAddOpen(false)} style={{ marginTop: spacing.md }} />
           </View>
         </Pressable>
       </Modal>
@@ -1013,10 +1131,15 @@ function CalendarScreen() {
                 <View style={{ marginTop: spacing.md, gap: spacing.xs }}>
                   {selectedEvent.kind === 'GUEST_STAY' && (
                     <>
-                      <Text style={typography.bodyMuted}>
-                        {selectedEvent.isBlocked ? t.calendarHost.blockedOnPrefix : t.calendarHost.platformPrefix} {t.sourceLabel[(selectedEvent.source ?? 'DIRECT') as keyof Dict['sourceLabel']]}
-                      </Text>
+                      {!isManualBlock(selectedEvent) && (
+                        <Text style={typography.bodyMuted}>
+                          {selectedEvent.isBlocked ? t.calendarHost.blockedOnPrefix : t.calendarHost.platformPrefix} {t.sourceLabel[(selectedEvent.source ?? 'DIRECT') as keyof Dict['sourceLabel']]}
+                        </Text>
+                      )}
                       <Text style={typography.bodyMuted}>{staySpanLabel(selectedEvent, t, locale)}</Text>
+                      {selectedEvent.source === 'MANUAL' && !!selectedEvent.note && (
+                        <Text style={typography.body}>{selectedEvent.note}</Text>
+                      )}
                       {selectedEvent.guestCount != null && selectedEvent.guestCount > 0 && (
                         <Text style={typography.bodyMuted}>
                           {t.common.guestsCount(selectedEvent.guestCount)}
@@ -1032,6 +1155,24 @@ function CalendarScreen() {
                   <StatusBadge label={eventStatusLabel(selectedEvent, t)} tone={eventStatusTone(selectedEvent)} />
                 </View>
 
+                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.source === 'MANUAL' && selectedEvent.reservationId &&
+                  (selectedEvent.endDate || selectedEvent.date).slice(0, 10) > today && (
+                    <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
+                      <Button label={bs.changeDates} variant="outline" onPress={() => changeManualDates(selectedEvent)} style={{ flex: 1 }} />
+                      <Button
+                        label={selectedEvent.isBlocked ? bs.unblock : bs.deleteBooking}
+                        variant="outline"
+                        loading={sheetBusy}
+                        onPress={() => removeManual(selectedEvent)}
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+                  )}
+                {isManualBlock(selectedEvent) && !convertOpen && selectedEvent.reservationId && (
+                  <Pressable onPress={() => setConvertOpen(true)} style={{ marginTop: spacing.md, paddingVertical: spacing.sm }} accessibilityRole="button">
+                    <Text style={{ color: colors.green700, fontWeight: '600', textAlign: 'center' }}>{bs.actuallyGuest}</Text>
+                  </Pressable>
+                )}
                 {selectedEvent.checkInToken && selectedEvent.checkInStatus === 'PENDING' && (
                   <>
                     <Button
@@ -1058,7 +1199,7 @@ function CalendarScreen() {
                     synced Airbnb/Booking.com reservation: that price comes
                     from the platform, and mobile doesn't override it.
                 */}
-                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.reservationId && selectedEvent.source === 'MANUAL' && (
+                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.reservationId && selectedEvent.source === 'MANUAL' && (!isManualBlock(selectedEvent) || convertOpen) && (
                   <View style={{ marginTop: spacing.lg }}>
                     <TextField
                       label={t.calendarHost.ratePerNightLabel}
@@ -1084,7 +1225,8 @@ function CalendarScreen() {
                     the reservation itself carries no party size. */}
                 {selectedEvent.kind === 'GUEST_STAY' &&
                   selectedEvent.reservationId &&
-                  !selectedEvent.checkInToken && (
+                  !selectedEvent.checkInToken &&
+                  (!isManualBlock(selectedEvent) || convertOpen) && (
                     <View style={{ marginTop: spacing.md }}>
                       <TextField
                         label={t.calendarHost.guestsOptionalLabel}
@@ -1101,7 +1243,8 @@ function CalendarScreen() {
 
                 {selectedEvent.kind === 'GUEST_STAY' &&
                   selectedEvent.reservationId &&
-                  !selectedEvent.checkInToken && (
+                  !selectedEvent.checkInToken &&
+                  (!isManualBlock(selectedEvent) || convertOpen) && (
                     <>
                       <Button
                         label={
@@ -1253,6 +1396,10 @@ const styles = StyleSheet.create({
   titleBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   addLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 40, paddingHorizontal: 14, borderRadius: radius.sm, backgroundColor: colors.primary },
   addLinkText: { color: colors.onPrimary, fontWeight: '600', fontSize: 14 },
+  addBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.white },
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, minHeight: 64 },
+  addRowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  addIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
   planGrid: { flexDirection: 'row', backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden' },
   planLabel: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.border },
   planLabelText: { flex: 1, fontSize: 12, lineHeight: 16, fontWeight: '600', color: colors.ink },
