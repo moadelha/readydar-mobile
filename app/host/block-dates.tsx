@@ -106,6 +106,8 @@ export default function BlockDatesScreen() {
   const [priceInput, setPriceInput] = useState('');
   const [minInput, setMinInput] = useState('');
   const [closeNights, setCloseNights] = useState(false);
+  // Only sent when the host flips it: saving a price must not reopen nights they closed.
+  const [closeTouched, setCloseTouched] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -253,6 +255,8 @@ export default function BlockDatesScreen() {
         const rc = await api.rates.get(primaryId, start, nightsBetween(start, end), session.accessToken);
         setCurrency(rc.currency);
         setRangeRates(rc.days);
+        setCloseNights(rc.days.length > 0 && rc.days.every((d) => d.stopSell));
+        setCloseTouched(false);
       }
       setStep('details');
     } catch (err) {
@@ -274,10 +278,10 @@ export default function BlockDatesScreen() {
     setError(null);
     const ids = selectedIds.filter(sameCurrency);
     if (!ids.length) return setError(s.pickOne);
-    const price = priceInput.trim() ? Number(priceInput.replace(',', '.').replace(/\s/g, '')) : null;
-    if (!closeNights && !(price != null && price > 0)) return setError(s.priceInvalid);
-    if (price != null && !(price > 0)) return setError(s.priceInvalid);
     const minStay = minInput.trim() ? Number(minInput) : null;
+    const price = priceInput.trim() ? Number(priceInput.replace(',', '.').replace(/\s/g, '')) : null;
+    if (price == null && minStay == null && !closeTouched) return setError(s.priceInvalid);
+    if (price != null && !(price > 0)) return setError(s.priceInvalid);
     if (minStay != null && !(Number.isInteger(minStay) && minStay >= 1 && minStay <= 365)) return setError(s.minInvalid);
     const lastNight = addDaysIso(end, -1);
     setBusy(true);
@@ -292,7 +296,7 @@ export default function BlockDatesScreen() {
             to: lastNight,
             ...(price != null ? { price: Math.round(price * 100) / 100 } : {}),
             ...(minStay != null ? { minStay } : {}),
-            stopSell: closeNights,
+            ...(closeTouched ? { stopSell: closeNights } : {}),
           },
           session.accessToken,
         );
@@ -411,12 +415,12 @@ export default function BlockDatesScreen() {
             <>
               {nowRange && <Text style={[typography.bodyMuted, { marginTop: spacing.sm }]}>{s.nowPrice(nowRange)}</Text>}
               <View style={{ marginTop: spacing.md }}>
-                <TextField label={s.newPrice(currency)} value={priceInput} onChangeText={setPriceInput} keyboardType="decimal-pad" editable={!closeNights} placeholder={nowRange ? undefined : '650'} />
+                <TextField label={s.newPrice(currency)} value={priceInput} onChangeText={setPriceInput} keyboardType="decimal-pad" placeholder={nowRange ? undefined : '650'} />
                 <TextField label={s.minNights} value={minInput} onChangeText={setMinInput} keyboardType="number-pad" placeholder="2" />
                 <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.minNightsHint}</Text>
               </View>
-              <Pressable onPress={() => setCloseNights((c) => !c)} style={styles.closeRow} accessibilityRole="checkbox" accessibilityState={{ checked: closeNights }}>
-                <Checkbox checked={closeNights} onChange={setCloseNights} label={s.closeNights} />
+              <Pressable onPress={() => { setCloseNights((c) => !c); setCloseTouched(true); }} style={styles.closeRow} accessibilityRole="checkbox" accessibilityState={{ checked: closeNights }}>
+                <Checkbox checked={closeNights} onChange={(v) => { setCloseNights(v); setCloseTouched(true); }} label={s.closeNights} />
                 <View style={{ flex: 1 }}>
                   <Text style={[typography.body, { fontWeight: '600' }]}>{s.closeNights}</Text>
                   <Text style={typography.caption}>{s.closeHint}</Text>
