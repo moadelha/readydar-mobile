@@ -53,6 +53,7 @@ import { FirstRun } from '@/components/first-run';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { useHostAccess } from '@/lib/access';
 import { ChannelRequestsCard } from '@/components/channel-requests';
+import { SendLinkOnChannel } from '@/components/send-link-on-channel';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { TimeRequestRow, shiftTime, timeSlots } from '@/components/time-request';
@@ -1346,6 +1347,11 @@ function HostDashboardScreen() {
                       label={copiedId === openCheckIn.id ? t.dashboardHost.copiedExclaim : t.dashboardHost.copyCheckInLink}
                       onPress={() => handleCopyCheckInLink(openCheckIn)}
                       style={{ marginTop: openCheckIn.guestPhone ? spacing.sm : spacing.lg }}
+                    />
+                    <SendLinkOnChannel
+                      reservationId={openCheckIn.externalReservationId}
+                      message={checkInCopyMessage(t, lang, { propertyName: openCheckIn.property.name, checkIn: openCheckIn.expectedCheckIn }, resolveCheckInUrl(openCheckIn.token))}
+                      style={{ marginTop: spacing.sm }}
                     />
                     <Button
                       label={busyId === openCheckIn.id ? t.dashboardHost.opening : t.dashboardHost.shareViaWhatsApp}

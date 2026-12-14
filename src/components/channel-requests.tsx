@@ -16,6 +16,7 @@ import { formatDay } from '@/lib/dates';
 import { parseDateOnly } from '@/lib/calendar-visuals';
 import { useToast } from '@/lib/toast';
 import { rtlFlip } from '@/lib/rtl';
+import { addDismissed, clearDismissed, pruneDismissed, readDismissed, DISMISSED_REQUESTS_KEY } from '@/lib/dismissed';
 import { colors, radius, spacing, typography } from '@/theme';
 
 const DECLINE_REASONS: DeclineReason[] = ['dates_not_available', 'not_a_good_fit', 'waiting_for_better_reservation', 'not_comfortable'];
@@ -43,6 +44,9 @@ export function ChannelRequestsCard() {
   const { lang } = useLanguage();
   const [requests, setRequests] = useState<ChannelRequest[]>([]);
   const [open, setOpen] = useState<ChannelRequest | null>(null);
+  // Hidden on this phone only: Airbnb isn't told, the request just leaves Home.
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const toast = useToast();
   const [, tick] = useState(0);
 
   const load = useCallback(() => {
@@ -50,8 +54,27 @@ export function ChannelRequestsCard() {
       setRequests([]);
       return;
     }
-    api.channelOps.pendingRequests(session.accessToken).then(setRequests).catch(() => setRequests([]));
+    readDismissed(DISMISSED_REQUESTS_KEY).then(setHiddenIds);
+    api.channelOps
+      .pendingRequests(session.accessToken)
+      .then((list) => {
+        setRequests(list);
+        // Answered or expired requests leave the list; forget them too.
+        pruneDismissed(list.map((q) => q.id), DISMISSED_REQUESTS_KEY).then(setHiddenIds);
+      })
+      .catch(() => setRequests([]));
   }, [session, canMessages]);
+
+  async function hide(q: ChannelRequest) {
+    setOpen(null);
+    setHiddenIds(await addDismissed(q.id, DISMISSED_REQUESTS_KEY));
+    toast.show(r.hidden, 'info');
+  }
+
+  async function showHidden() {
+    setHiddenIds(await clearDismissed(DISMISSED_REQUESTS_KEY));
+    toast.show(r.shown, 'info');
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -66,8 +89,18 @@ export function ChannelRequestsCard() {
     return () => clearInterval(id);
   }, [requests.length]);
 
-  const live = requests.filter((q) => q.answers.length > 0 && (!q.expiresAt || timeLeft(q.expiresAt, r) !== null));
-  if (!live.length) return null;
+  const open_ = requests.filter((q) => q.answers.length > 0 && (!q.expiresAt || timeLeft(q.expiresAt, r) !== null));
+  const live = open_.filter((q) => !hiddenIds.includes(q.id));
+  const hiddenCount = open_.length - live.length;
+  if (!open_.length) return null;
+
+  const restore = hiddenCount > 0 && (
+    <Pressable onPress={showHidden} style={styles.restoreRow} accessibilityRole="button">
+      <Ionicons name="eye-outline" size={15} color={colors.inkMuted} />
+      <Text style={styles.restoreText}>{r.showHidden(hiddenCount)}</Text>
+    </Pressable>
+  );
+  if (!live.length) return <View style={{ marginBottom: spacing.md }}>{restore}</View>;
 
   const day = (iso: string) => formatDay(parseDateOnly(iso), lang, { weekday: false });
 
@@ -105,13 +138,18 @@ export function ChannelRequestsCard() {
               ) : (
                 <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
               )}
+              <Pressable onPress={() => hide(q)} hitSlop={12} style={styles.dismiss} accessibilityRole="button" accessibilityLabel={r.hide}>
+                <Ionicons name="close" size={15} color={colors.inkFaint} />
+              </Pressable>
             </Pressable>
           );
         })}
       </View>
+      {restore}
       <RequestSheet
         request={open}
         onClose={() => setOpen(null)}
+        onHide={hide}
         onAnswered={(updated) => {
           setOpen(null);
           setRequests((prev) => prev.filter((x) => x.id !== updated.id));
@@ -123,7 +161,17 @@ export function ChannelRequestsCard() {
 }
 
 /** One request with the answers it still takes. Answers are final on Airbnb's side, so each is confirmed first. */
-function RequestSheet({ request, onClose, onAnswered }: { request: ChannelRequest | null; onClose: () => void; onAnswered: (r: ChannelRequest) => void }) {
+function RequestSheet({
+  request,
+  onClose,
+  onAnswered,
+  onHide,
+}: {
+  request: ChannelRequest | null;
+  onClose: () => void;
+  onAnswered: (r: ChannelRequest) => void;
+  onHide: (r: ChannelRequest) => void;
+}) {
   const { session } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -274,6 +322,11 @@ function RequestSheet({ request, onClose, onAnswered }: { request: ChannelReques
                       <Text style={styles.link}>{r.openConversation}</Text>
                     </Pressable>
                   )}
+                  <Pressable onPress={() => onHide(q)} style={[styles.linkRow, { paddingTop: 0 }]} accessibilityRole="button" accessibilityHint={r.hideHint}>
+                    <Ionicons name="eye-off-outline" size={16} color={colors.inkMuted} />
+                    <Text style={[styles.link, { color: colors.inkMuted }]}>{r.hide}</Text>
+                  </Pressable>
+                  <Text style={[typography.caption, { textAlign: 'center', marginTop: -spacing.sm }]}>{r.hideHint}</Text>
                 </View>
               )}
 
@@ -318,7 +371,10 @@ function RequestSheet({ request, onClose, onAnswered }: { request: ChannelReques
 
 const styles = StyleSheet.create({
   box: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.lg },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, minHeight: 64 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, paddingEnd: spacing.xl, minHeight: 64 },
+  dismiss: { position: 'absolute', top: 8, end: 8 },
+  restoreRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: spacing.sm, marginTop: -spacing.sm, marginBottom: spacing.md },
+  restoreText: { ...typography.caption, color: colors.inkMuted, fontWeight: '600' },
   divider: { borderTopWidth: 1, borderTopColor: colors.border },
   kindDot: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   kindInquiry: { backgroundColor: colors.warningBg },

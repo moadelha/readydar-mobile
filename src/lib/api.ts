@@ -1838,6 +1838,9 @@ export const api = {
       request<{ thread: GuestThread; messages: GuestMessage[] }>(`/messaging/threads/${id}`, { token }),
     send: (id: string, message: string, token: string) =>
       request<GuestMessage>(`/messaging/threads/${id}/messages`, { method: 'POST', body: { message }, token }),
+    /** The conversation for one stay (Reservation id), if the booking came with one. */
+    threadForReservation: (reservationId: string, token: string) =>
+      request<{ threadId: string | null }>(`/messaging/reservations/${reservationId}/thread`, { token }),
     /** Photo (JPEG/PNG/WebP) or PDF, max 10 MB — sent through the channel like a message. */
     sendAttachment: (id: string, file: PickedFile, token: string) =>
       requestForm<GuestMessage>(`/messaging/threads/${id}/attachments`, {}, { file }, { token }),

@@ -20,10 +20,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  * its dismissal is dead weight and gets dropped with it.
  */
 const KEY = 'darclean_dismissed_checkins';
+/** Airbnb requests hidden from Home's requests card (Airbnb isn't told). */
+export const DISMISSED_REQUESTS_KEY = 'darclean_dismissed_requests';
 
-export async function readDismissed(): Promise<string[]> {
+export async function readDismissed(key = KEY): Promise<string[]> {
   try {
-    const raw = await AsyncStorage.getItem(KEY);
+    const raw = await AsyncStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
   } catch {
@@ -33,12 +35,12 @@ export async function readDismissed(): Promise<string[]> {
   }
 }
 
-export async function addDismissed(id: string): Promise<string[]> {
-  const current = await readDismissed();
+export async function addDismissed(id: string, key = KEY): Promise<string[]> {
+  const current = await readDismissed(key);
   if (current.includes(id)) return current;
   const next = [...current, id];
   try {
-    await AsyncStorage.setItem(KEY, JSON.stringify(next));
+    await AsyncStorage.setItem(key, JSON.stringify(next));
   } catch {
     // Ignore — the in-memory filter still hides it for this session.
   }
@@ -46,9 +48,9 @@ export async function addDismissed(id: string): Promise<string[]> {
 }
 
 /** Brings every hidden card back — the undo for dismissing one by mistake. */
-export async function clearDismissed(): Promise<string[]> {
+export async function clearDismissed(key = KEY): Promise<string[]> {
   try {
-    await AsyncStorage.removeItem(KEY);
+    await AsyncStorage.removeItem(key);
   } catch {
     // Ignore — the caller clears its own in-memory copy regardless.
   }
@@ -56,13 +58,13 @@ export async function clearDismissed(): Promise<string[]> {
 }
 
 /** Drops dismissals for check-ins that are no longer live, so the list can't grow without bound. */
-export async function pruneDismissed(liveIds: string[]): Promise<string[]> {
-  const current = await readDismissed();
+export async function pruneDismissed(liveIds: string[], key = KEY): Promise<string[]> {
+  const current = await readDismissed(key);
   const live = new Set(liveIds);
   const next = current.filter((id) => live.has(id));
   if (next.length !== current.length) {
     try {
-      await AsyncStorage.setItem(KEY, JSON.stringify(next));
+      await AsyncStorage.setItem(key, JSON.stringify(next));
     } catch {
       // Ignore.
     }
