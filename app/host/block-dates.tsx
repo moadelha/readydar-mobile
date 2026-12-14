@@ -61,10 +61,12 @@ function splitNote(note: string | undefined): { reason: ReasonKey | null; text: 
 
 export default function BlockDatesScreen() {
   const params = useLocalSearchParams<{ propertyId?: string; start?: string; end?: string; mode?: string; replaceId?: string; note?: string }>();
-  const mode: Mode = params.mode === 'offline' ? 'offline' : params.mode === 'price' ? 'price' : 'block';
+  const initialMode: Mode = params.mode === 'offline' ? 'offline' : params.mode === 'price' ? 'price' : 'block';
+  // Block ⇄ outside booking can be switched on the details step ("someone I know is staying, at this price").
+  const [mode, setMode] = useState<Mode>(initialMode);
   const isPrice = mode === 'price';
   // A date change replaces a block only: removing a booking would also drop its check-in link and guest registration.
-  const replaceId = mode === 'block' ? params.replaceId || undefined : undefined;
+  const replaceId = initialMode === 'block' ? params.replaceId || undefined : undefined;
   const { session } = useAuth();
   const router = useRouter();
   const toast = useToast();
@@ -344,6 +346,7 @@ export default function BlockDatesScreen() {
     setError(null);
     const ids = mode === 'offline' ? (primaryId ? [primaryId] : []) : selectedIds;
     if (!ids.length) return setError(s.pickOne);
+    if (mode === 'offline' && offlineClash) return setError(s.alreadyTaken(fd(offlineClash.date.slice(0, 10)), fd((offlineClash.endDate || offlineClash.date).slice(0, 10))));
     let nightlyRate: number | undefined;
     let text: string | undefined;
     if (mode === 'offline') {
@@ -398,6 +401,8 @@ export default function BlockDatesScreen() {
   })();
   const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id) && (!isPrice || sameCurrency(p.id))));
   const anyConnected = chosen.some((p) => !!p.channexPropertyId);
+  // An outside booking can't share nights with another guest (a block can).
+  const offlineClash = mode === 'offline' && primaryId && start && end ? overlapping(rangeEvents, primaryId, start, end)[0] ?? null : null;
 
   if (step === 'details' && start && end) {
     return (
@@ -409,7 +414,35 @@ export default function BlockDatesScreen() {
             <Text style={[typography.body, { flex: 1, fontWeight: '600' }]}>{rangeLabel}</Text>
             <Text style={styles.link}>{s.change}</Text>
           </Pressable>
+          {!isPrice && !replaceId && (
+            <View style={styles.kindBox} accessibilityRole="radiogroup">
+              {(['block', 'offline'] as const).map((k) => {
+                const on = mode === k;
+                return (
+                  <Pressable
+                    key={k}
+                    onPress={() => {
+                      setError(null);
+                      setMode(k);
+                    }}
+                    style={[styles.kindRow, k === 'offline' && styles.rowDivider]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: on }}
+                  >
+                    <View style={[styles.radio, on && styles.radioOn]}>{on && <View style={styles.radioDot} />}</View>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={[typography.body, { fontWeight: '600' }]}>{k === 'block' ? s.kindBlock : s.kindGuest}</Text>
+                      <Text style={typography.caption}>{k === 'block' ? s.kindBlockDesc : s.kindGuestDesc}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           {error && <ErrorBanner message={error} />}
+          {!error && offlineClash && (
+            <ErrorBanner message={s.alreadyTaken(fd(offlineClash.date.slice(0, 10)), fd((offlineClash.endDate || offlineClash.date).slice(0, 10)))} />
+          )}
 
           {isPrice ? (
             <>
@@ -455,7 +488,7 @@ export default function BlockDatesScreen() {
               <Text style={styles.cap}>{s.property}</Text>
               <Text style={[typography.body, { fontWeight: '600', marginBottom: spacing.md }]}>{primary?.name}</Text>
               <TextField label={s.guestName} value={guestName} onChangeText={setGuestName} placeholder={s.guestNamePlaceholder} autoCapitalize="words" />
-              <TextField label={`${s.rate} (${(primary?.currency ?? 'MAD').toUpperCase()})`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
+              <TextField label={`${s.rate} (MAD)`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
               <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.rateHint}</Text>
             </>
           ) : (
@@ -522,7 +555,7 @@ export default function BlockDatesScreen() {
             label={mode === 'offline' ? s.saveBooking : isPrice ? s.savePrices(nights) : s.blockN(nights)}
             onPress={save}
             loading={busy}
-            disabled={busy || (mode !== 'offline' && !selectedIds.length)}
+            disabled={busy || (mode !== 'offline' && !selectedIds.length) || !!offlineClash}
           />
           {isPrice && <Button label={s.resetPrice} variant="outline" onPress={resetPrices} disabled={busy} style={{ marginTop: spacing.sm }} />}
         </View>
@@ -687,6 +720,11 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   link: { color: colors.green700, fontWeight: '600', fontSize: 14 },
+  kindBox: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md },
+  kindRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md },
+  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  radioOn: { borderColor: colors.primary },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
   cap: { ...typography.caption, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4, marginTop: spacing.lg, marginBottom: spacing.sm },
   box: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, minHeight: 56 },
