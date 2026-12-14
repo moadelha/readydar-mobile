@@ -111,10 +111,11 @@ export function ChannelRequestsCard() {
         {live.map((q, i) => {
           const left = timeLeft(q.expiresAt, r);
           return (
-            <Pressable
-              key={q.id}
+            // The ✕ sits beside the row's button, not inside it (no button in a button).
+            <View key={q.id} style={i > 0 && styles.divider}>
+              <Pressable
               onPress={() => setOpen(q)}
-              style={({ pressed }) => [styles.row, i > 0 && styles.divider, pressed && { opacity: 0.6 }]}
+              style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
               accessibilityRole="button"
             >
               <View style={[styles.kindDot, q.kind === 'INQUIRY' ? styles.kindInquiry : styles.kindBooking]}>
@@ -138,10 +139,11 @@ export function ChannelRequestsCard() {
               ) : (
                 <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
               )}
+              </Pressable>
               <Pressable onPress={() => hide(q)} hitSlop={12} style={styles.dismiss} accessibilityRole="button" accessibilityLabel={r.hide}>
                 <Ionicons name="close" size={15} color={colors.inkFaint} />
               </Pressable>
-            </Pressable>
+            </View>
           );
         })}
       </View>
