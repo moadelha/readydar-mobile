@@ -19,7 +19,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, LoadingScreen, ErrorBanner, PhotoViewerModal } from '@/components/ui';
 import { ChannelMark } from '@/components/channel-mark';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, GuestMessage, GuestThread, RenderedMessageTemplate } from '@/lib/api';
+import { api, GuestMessage, GuestThread, RenderedMessageTemplate, ReplyDraft } from '@/lib/api';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useToast } from '@/lib/toast';
 import { useMessagesStrings, providerName } from '@/lib/i18n/messages-strings';
@@ -54,6 +54,11 @@ export default function ConversationScreen() {
   const [quickReplies, setQuickReplies] = useState<RenderedMessageTemplate[] | null>(null);
   const [showQuick, setShowQuick] = useState(false);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  // Reply assistant: a suggested answer to the guest's latest message, never sent by itself.
+  const [aiAvailable, setAiAvailable] = useState(false);
+  const [aiDraft, setAiDraft] = useState<ReplyDraft | null>(null);
+  const [aiHiddenFor, setAiHiddenFor] = useState<string | null>(null);
+  const [isSuggesting, setIsSuggesting] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   /**
    * The keyboard and the composer. The usual KeyboardAvoidingView misses
@@ -96,6 +101,8 @@ export default function ConversationScreen() {
       const res = await api.messaging.getThread(id, token);
       setThread(res.thread);
       setMessages(res.messages);
+      // A draft prepared when the guest wrote (host setting), while it still answers their latest message.
+      setAiDraft((prev) => res.draft ?? (prev && res.messages[res.messages.length - 1]?.id === prev.forMessageId ? prev : null));
       setError(null);
       refreshUnread();
     } catch (err) {
@@ -112,6 +119,34 @@ export default function ConversationScreen() {
     }, [load]),
   );
 
+  useEffect(() => {
+    if (!token) return;
+    api.messaging
+      .settings(token)
+      .then((s) => setAiAvailable(!!s.aiAvailable))
+      .catch(() => setAiAvailable(false));
+  }, [token]);
+
+  async function suggestReply() {
+    if (!token || !id || isSuggesting) return;
+    setIsSuggesting(true);
+    try {
+      setAiDraft(await api.messaging.suggestReply(id, token));
+      setAiHiddenFor(null);
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : m.ai.error, 'error');
+    } finally {
+      setIsSuggesting(false);
+    }
+  }
+
+  function applyAiDraft() {
+    if (!aiDraft) return;
+    // Into the message box: the host reads it, can change it, and sends it themselves.
+    setDraft(aiDraft.reply);
+    setAiHiddenFor(aiDraft.forMessageId);
+  }
+
   const dayLocale = dateLocale(useLanguage().lang);
   const groups = useMemo(() => groupByDay(messages, dayLocale), [messages, dayLocale]);
 
@@ -123,6 +158,7 @@ export default function ConversationScreen() {
       const sent = await api.messaging.send(id, text, token);
       setMessages((prev) => [...prev, sent]);
       setDraft('');
+      setAiDraft(null);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : m.sendError, 'error');
     } finally {
@@ -234,6 +270,9 @@ export default function ConversationScreen() {
     Alert.alert(m.actions, thread.provider === 'BOOKING_COM' ? m.noReplyHint : undefined, buttons);
   }
 
+  const guestSpokeLast = messages.length > 0 && messages[messages.length - 1].sender === 'GUEST';
+  const showAiDraft = !!aiDraft && aiHiddenFor !== aiDraft.forMessageId;
+
   if (!thread) {
     if (error) {
       return (
@@ -299,6 +338,45 @@ export default function ConversationScreen() {
 
       <View style={[styles.footer, keyboardLift > 0 && { marginBottom: keyboardLift }]}>
         {thread.isClosed && <Text style={[typography.caption, { marginBottom: spacing.xs }]}>{m.closedNote}</Text>}
+        {showAiDraft && aiDraft && (
+          <View style={styles.aiCard} accessibilityLabel={m.ai.title}>
+            <View style={styles.aiHead}>
+              <Ionicons name="sparkles-outline" size={14} color={colors.primary} />
+              <Text style={styles.aiTitle}>{m.ai.title}</Text>
+              <Pressable onPress={() => setAiHiddenFor(aiDraft.forMessageId)} hitSlop={10} accessibilityRole="button" accessibilityLabel={m.ai.dismiss}>
+                <Ionicons name="close" size={16} color={colors.inkFaint} />
+              </Pressable>
+            </View>
+            {!!aiDraft.needsHost && (
+              <View style={styles.aiWarn}>
+                <Ionicons name="alert-circle-outline" size={14} color={colors.warning} />
+                <Text style={styles.aiWarnText}>
+                  <Text style={{ fontWeight: '700', color: colors.warning }}>{m.ai.checkYourself}: </Text>
+                  {aiDraft.needsHost}
+                </Text>
+              </View>
+            )}
+            <ScrollView style={{ maxHeight: 130 }} nestedScrollEnabled>
+              <Text style={styles.aiReply}>{aiDraft.reply}</Text>
+            </ScrollView>
+            <View style={styles.aiActions}>
+              <Pressable onPress={applyAiDraft} style={styles.aiUse} accessibilityRole="button">
+                <Text style={styles.aiUseText}>{m.ai.use}</Text>
+              </Pressable>
+              <Pressable onPress={suggestReply} disabled={isSuggesting} style={[styles.aiAnother, isSuggesting && { opacity: 0.5 }]} accessibilityRole="button">
+                {isSuggesting && <ActivityIndicator size="small" color={colors.inkMuted} />}
+                <Text style={styles.aiAnotherText}>{isSuggesting ? m.ai.suggesting : m.ai.another}</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.aiNote}>{m.ai.note}</Text>
+          </View>
+        )}
+        {aiAvailable && !thread.isClosed && guestSpokeLast && !showAiDraft && !draft.trim() && (
+          <Pressable onPress={suggestReply} disabled={isSuggesting} style={[styles.aiSuggest, isSuggesting && { opacity: 0.6 }]} accessibilityRole="button">
+            {isSuggesting ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="sparkles-outline" size={14} color={colors.primary} />}
+            <Text style={styles.aiSuggestText}>{isSuggesting ? m.ai.suggesting : m.ai.suggest}</Text>
+          </Pressable>
+        )}
         {showQuick && (
           <View style={styles.quickPanel}>
             <ScrollView keyboardShouldPersistTaps="handled">
@@ -467,6 +545,40 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
     padding: 4,
   },
+  aiCard: {
+    marginBottom: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.primaryLight,
+    backgroundColor: colors.successBg,
+    padding: spacing.sm + 2,
+    gap: spacing.sm,
+  },
+  aiHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  aiTitle: { flex: 1, fontSize: 12, fontWeight: '700', color: colors.primary },
+  aiWarn: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, backgroundColor: colors.accentBg, borderRadius: radius.sm, padding: 8 },
+  aiWarnText: { flex: 1, fontSize: 12, lineHeight: 17, color: colors.ink },
+  aiReply: { fontSize: 14, lineHeight: 20, color: colors.ink },
+  aiActions: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' },
+  aiUse: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  aiUseText: { fontSize: 13, fontWeight: '700', color: colors.onPrimary },
+  aiAnother: { minHeight: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  aiAnotherText: { fontSize: 13, fontWeight: '600', color: colors.ink },
+  aiNote: { fontSize: 10, lineHeight: 14, color: colors.inkMuted },
+  aiSuggest: {
+    alignSelf: 'flex-start',
+    marginBottom: spacing.sm,
+    minHeight: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: colors.primaryLight,
+    backgroundColor: colors.successBg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  aiSuggestText: { fontSize: 13, fontWeight: '600', color: colors.primary },
   quickItem: { paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, borderRadius: radius.sm },
   quickTitle: { fontSize: 13, fontWeight: '600', color: colors.ink, marginBottom: 2 },
   quickMissing: { fontSize: 11, fontWeight: '500', color: colors.warning },

@@ -6,6 +6,17 @@ import { useLanguage } from './language-context';
  * reads the same thing on both.
  */
 const en = {
+  ai: {
+    suggest: 'Suggest a reply',
+    suggesting: 'Writing a reply…',
+    title: 'Suggested reply',
+    use: 'Use this reply',
+    another: 'Write another',
+    dismiss: 'Hide',
+    checkYourself: 'Check this one yourself',
+    note: 'Written by AI from your property details and this conversation. Nothing is sent until you press send.',
+    error: "AI couldn't write a reply this time. Please try again.",
+  },
   tab: 'Messages',
   title: 'Messages',
   subtitle: 'Booking.com and Airbnb guest conversations in one inbox.',
@@ -84,6 +95,17 @@ const en = {
 type MessagesStrings = typeof en;
 
 const fr: MessagesStrings = {
+  ai: {
+    suggest: 'Proposer une réponse',
+    suggesting: 'Rédaction en cours…',
+    title: 'Réponse proposée',
+    use: 'Utiliser cette réponse',
+    another: 'En proposer une autre',
+    dismiss: 'Masquer',
+    checkYourself: 'À vérifier vous-même',
+    note: "Rédigée par l'IA à partir des infos de votre logement et de cette conversation. Rien n'est envoyé tant que vous n'appuyez pas sur envoyer.",
+    error: "L'IA n'a pas pu rédiger de réponse cette fois. Réessayez.",
+  },
   tab: 'Messages',
   title: 'Messages',
   subtitle: 'Les conversations voyageurs Booking.com et Airbnb dans une seule boîte.',
@@ -160,6 +182,17 @@ const fr: MessagesStrings = {
 };
 
 const ar: MessagesStrings = {
+  ai: {
+    suggest: 'اقتراح رد',
+    suggesting: 'جارٍ كتابة رد…',
+    title: 'رد مقترح',
+    use: 'استخدام هذا الرد',
+    another: 'اقتراح رد آخر',
+    dismiss: 'إخفاء',
+    checkYourself: 'تحقق من هذا بنفسك',
+    note: 'كتبه الذكاء الاصطناعي من معلومات عقارك وهذه المحادثة. لا يُرسل شيء حتى تضغط على إرسال.',
+    error: 'تعذر على الذكاء الاصطناعي كتابة رد هذه المرة. حاول مرة أخرى.',
+  },
   tab: 'الرسائل',
   title: 'الرسائل',
   subtitle: 'محادثات ضيوف Booking.com وAirbnb في صندوق واحد.',

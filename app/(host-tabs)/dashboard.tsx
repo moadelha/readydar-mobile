@@ -937,7 +937,7 @@ function HostDashboardScreen() {
                   : state === 'filled'
                     ? { icon: 'checkmark-circle-outline' as const, label: cs.filled(idCount(c)), tone: 'success' as const }
                     : state === 'sent'
-                      ? { icon: 'chatbubble-ellipses-outline' as const, label: cs.sentWaiting, tone: 'accent' as const }
+                      ? { icon: 'chatbubble-ellipses-outline' as const, label: c.checkInReminderSentAt ? cs.remindedWaiting : cs.sentWaiting, tone: 'accent' as const }
                       : state === 'willSend'
                         ? { icon: 'time-outline' as const, label: cs.willSend, tone: 'neutral' as const }
                       : state === 'failed'
@@ -1283,6 +1283,13 @@ function HostDashboardScreen() {
                         ) : (
                           <StatusBadge label={cs.stepNotSent} tone="neutral" />
                         )}
+                      </View>
+                    )}
+
+                    {isPro && openCheckIn.checkInReminderSentAt && (
+                      <View style={styles.sheetStatusRow}>
+                        <Text style={typography.caption}> </Text>
+                        <StatusBadge label={cs.reminderSent(new Date(openCheckIn.checkInReminderSentAt).toLocaleString(dateLocale(lang), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} tone="accent" />
                       </View>
                     )}
 

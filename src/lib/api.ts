@@ -622,6 +622,8 @@ export interface GuestCheckIn {
   checkInLinkSendError?: string | null;
   /** Automatic sends tried so far; the server stops at 144 (a day of retries) or when the stay has no channel chat. */
   checkInLinkAttempts?: number;
+  /** The day-before reminder posted in the same chat (Pro), when the guest still hadn't filled it in. */
+  checkInReminderSentAt?: string | null;
   expiresAt?: string | null;
   nightlyRate?: string | null;
   createdAt: string;
@@ -676,6 +678,15 @@ export interface PendingWelcomeMessages {
  * `AllCheckIn` type (`apps/web/src/lib/api.ts`) that powers the Check-ins
  * page this screen is modeled on.
  */
+/** An AI-suggested answer to the guest's latest message (the reply assistant). */
+export interface ReplyDraft {
+  reply: string;
+  /** Something the AI couldn't know and the host should check before sending. */
+  needsHost: string | null;
+  forMessageId: string;
+  at: string;
+}
+
 export type AllCheckIn = GuestCheckIn & {
   property: { id: string; name: string; photoUrl: string | null };
 };
@@ -719,6 +730,8 @@ export interface PendingCheckIn {
   checkInLinkSendError?: string | null;
   /** Automatic sends tried so far; the server stops at 144 (a day of retries) or when the stay has no channel chat. */
   checkInLinkAttempts?: number;
+  /** The day-before reminder posted in the same chat (Pro), when the guest still hadn't filled it in. */
+  checkInReminderSentAt?: string | null;
   property: { id: string; name: string };
 }
 
@@ -1849,7 +1862,11 @@ export const api = {
     listThreads: (status: 'all' | 'unread' | 'open', token: string) =>
       request<GuestThread[]>(`/messaging/threads${status !== 'all' ? `?status=${status}` : ''}`, { token }),
     getThread: (id: string, token: string) =>
-      request<{ thread: GuestThread; messages: GuestMessage[] }>(`/messaging/threads/${id}`, { token }),
+      request<{ thread: GuestThread; messages: GuestMessage[]; draft?: ReplyDraft | null }>(`/messaging/threads/${id}`, { token }),
+    /** AI drafts a reply to the guest's latest message. Never sent by itself: the host checks it and presses send. */
+    suggestReply: (id: string, token: string) => request<ReplyDraft>(`/messaging/threads/${id}/suggest-reply`, { method: 'POST', token }),
+    /** Inbox settings; aiAvailable says whether the reply assistant is set up on the server. */
+    settings: (token: string) => request<{ aiAvailable: boolean; replyDrafts?: boolean }>('/messaging/settings', { token }),
     send: (id: string, message: string, token: string) =>
       request<GuestMessage>(`/messaging/threads/${id}/messages`, { method: 'POST', body: { message }, token }),
     /** The conversation for one stay (Reservation id), if the booking came with one. */

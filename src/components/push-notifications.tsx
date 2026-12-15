@@ -11,6 +11,15 @@ import { registerPushForSession } from '@/lib/push';
  * screen a notification points at when it's tapped — including when the
  * tap is what launched the app.
  */
+/**
+ * "Check-in filled" points at the property (what older app versions open);
+ * this version opens that guest's filled check-in instead.
+ */
+function openTarget(url: string) {
+  const m = url.match(/^\/host\/property\/([^/?]+)\?(?:.*&)?checkin=([^&]+)/);
+  return m ? `/host/checkin/${m[2]}?propertyId=${m[1]}` : url;
+}
+
 export function PushNotifications() {
   const { session } = useAuth();
   const { t } = useLanguage();
@@ -43,8 +52,9 @@ export function PushNotifications() {
     // response" on the next launch and would open that screen again.
     Notifications.clearLastNotificationResponse();
     if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
-    const url = response.notification.request.content.data?.url;
-    if (typeof url !== 'string' || !url.startsWith('/')) return;
+    const raw = response.notification.request.content.data?.url;
+    if (typeof raw !== 'string' || !raw.startsWith('/')) return;
+    const url = openTarget(raw);
     // A beat after start-up, so the launch redirect to Home lands first and
     // the opened screen sits on top of it (Back returns to Home).
     setTimeout(() => router.push(url as any), 300);
