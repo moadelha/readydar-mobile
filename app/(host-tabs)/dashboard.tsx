@@ -59,6 +59,7 @@ import { checkInCopyMessage } from '@/lib/checkin-message';
 import { TimeRequestRow, shiftTime, timeSlots } from '@/components/time-request';
 import { formatClock } from '@/lib/dates';
 import { useCheckoutStrings } from '@/lib/i18n/checkout-strings';
+import { useCheckinStatusStrings } from '@/lib/i18n/checkin-status-strings';
 import type { Lang } from '@/lib/i18n/language-context';
 
 /**
@@ -90,8 +91,35 @@ type TomorrowCheckout = {
 };
 
 /** A pending link has no submitted guest record yet, so the only name available is the hint carried over from the reservation. */
-function guestLabel(item: PendingCheckIn, t: Dict) {
-  return item.guestNameHint?.trim() || t.dashboardHost.guestFallback;
+function guestLabel(item: PendingCheckIn | AllCheckIn, t: Dict) {
+  const full = 'guestFirstName' in item ? [item.guestFirstName, item.guestLastName].filter(Boolean).join(' ').trim() : '';
+  return full || item.guestNameHint?.trim() || t.dashboardHost.guestFallback;
+}
+
+/** Pro: where an arrival's check-in link stands. Filled wins; then sent in the booking chat; then refused; else not sent. */
+type LinkState = 'filled' | 'sent' | 'willSend' | 'failed' | 'notSent';
+type Arrival = { c: PendingCheckIn | AllCheckIn; state: LinkState };
+
+/** The server's limit on automatic sends (a day of retries every 10 minutes); it also sets it when the stay has no channel chat. */
+const LINK_MAX_ATTEMPTS = 144;
+
+function linkState(c: PendingCheckIn | AllCheckIn, property: Property | undefined): LinkState {
+  if (c.status === 'SUBMITTED') return 'filled';
+  if (c.checkInLinkSentAt) return 'sent';
+  const attempts = c.checkInLinkAttempts ?? 0;
+  const gaveUp = attempts >= LINK_MAX_ATTEMPTS || /not_supported/i.test(c.checkInLinkSendError ?? '');
+  if (c.checkInLinkSendError && gaveUp) return 'failed';
+  // A booking from a channel, on a property that sends links by itself: due
+  // later ("N days before"), or the chat isn't open yet and it's retrying.
+  // Never for an arrival already past: the server stops sending those.
+  if (!gaveUp && c.externalReservationId && property?.checkInLinkAuto && daysAway(c.expectedCheckIn) >= 0) return 'willSend';
+  return c.checkInLinkSendError ? 'failed' : 'notSent';
+}
+
+/** How many ID documents came in with a filled check-in (one per guest, or the single legacy photo). */
+function idCount(c: PendingCheckIn | AllCheckIn) {
+  if (!('guests' in c)) return 0;
+  return c.guests && c.guests.length > 0 ? c.guests.filter((g) => g.idPhotoUrl).length : c.idPhotoUrl ? 1 : 0;
 }
 
 /**
@@ -190,6 +218,8 @@ function HostDashboardScreen() {
   const { has, isManager } = useHostAccess();
   const canCheckins = has('CHECKINS');
   const xs = useProStrings().expense;
+  const { isPro } = usePlanConsole();
+  const cs = useCheckinStatusStrings();
 
   const [overview, setOverview] = useState<PropertyStatusItem[]>([]);
   const { a11y } = useSetupStrings();
@@ -278,7 +308,13 @@ function HostDashboardScreen() {
       setAllCheckIns(everyCheckIn);
       // Prune on every load: a check-in that's been submitted or has expired
       // has dropped out of this list, so its dismissal is dead weight.
-      setDismissedIds(await pruneDismissed(checkIns.map((c) => c.id)));
+      // Pro keeps filled arrivals on Home too, so their dismissals stay.
+      setDismissedIds(
+        await pruneDismissed([
+          ...checkIns.map((c) => c.id),
+          ...everyCheckIn.filter((c) => c.status === 'SUBMITTED').map((c) => c.id),
+        ]),
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t.dashboardHost.errorLoad);
     } finally {
@@ -380,6 +416,29 @@ function HostDashboardScreen() {
       .filter((c) => new Date(c.expectedCheckIn).getTime() - now <= UPCOMING_CHECKIN_WINDOW_MS)
       .sort((a, b) => new Date(a.expectedCheckIn).getTime() - new Date(b.expectedCheckIn).getTime());
   }, [pendingCheckIns, dismissedIds]);
+
+  /**
+   * What "Next check-ins" lists. Light: the open links, as before. Pro: the
+   * links send themselves in the booking chat, so each arrival also says
+   * where it stands, and a guest who already filled it in stays on the list
+   * (with "View") until the day they arrive instead of dropping off.
+   */
+  const arrivals = useMemo<Arrival[]>(() => {
+    if (!isPro) return upcomingCheckIns.map((c) => ({ c, state: 'notSent' as const }));
+    const now = Date.now();
+    const filled = allCheckIns
+      .filter((c) => c.status === 'SUBMITTED' && !dismissedIds.includes(c.id))
+      .filter((c) => daysAway(c.expectedCheckIn) >= 0 && new Date(c.expectedCheckIn).getTime() - now <= UPCOMING_CHECKIN_WINDOW_MS);
+    return [...upcomingCheckIns, ...filled]
+      .sort((a, b) => new Date(a.expectedCheckIn).getTime() - new Date(b.expectedCheckIn).getTime())
+      .map((c) => ({ c, state: linkState(c, propertyById[c.propertyId]) }));
+  }, [isPro, upcomingCheckIns, allCheckIns, dismissedIds, propertyById]);
+  // Hidden rows that would otherwise show (Light never shows filled ones).
+  const hiddenCount = dismissedIds.filter(
+    (id) => pendingCheckIns.some((c) => c.id === id) || (isPro && allCheckIns.some((c) => c.id === id && c.status === 'SUBMITTED')),
+  ).length;
+  const filledCount = arrivals.filter((a) => a.state === 'filled').length;
+  const needsYouCount = arrivals.filter((a) => a.state === 'failed' || a.state === 'notSent').length;
 
   /**
    * Guests checking out tomorrow, with same-day-turnover detection.
@@ -667,7 +726,7 @@ function HostDashboardScreen() {
     }
   }
 
-  async function handleDismissCheckIn(item: PendingCheckIn) {
+  async function handleDismissCheckIn(item: { id: string }) {
     setDismissedIds(await addDismissed(item.id));
     toast.show(t.dashboardHost.hiddenFromHome, 'info');
   }
@@ -849,13 +908,17 @@ function HostDashboardScreen() {
               <SectionHeader
                 icon="calendar-outline"
                 title={t.dashboardHost.nextCheckIns}
-                subtitle={t.dashboardHost.nextCheckInsSubtitle}
+                subtitle={
+                  isPro && arrivals.length > 0
+                    ? `${cs.filledOf(filledCount, arrivals.length)}${needsYouCount > 0 ? ` · ${cs.needsYou(needsYouCount)}` : ''}`
+                    : t.dashboardHost.nextCheckInsSubtitle
+                }
                 actionLabel={pendingCheckIns.length > 0 && canCheckins ? t.dashboardHost.viewAll : undefined}
                 onAction={() => router.push('/host/guests')}
               />
             </Reveal>
 
-            {upcomingCheckIns.length === 0 ? (
+            {arrivals.length === 0 ? (
               // One quiet line, not a tall empty card: on a calm day the two
               // empty sections used to push the apartments off the screen.
               <View style={styles.emptyLine}>
@@ -865,9 +928,22 @@ function HostDashboardScreen() {
                 </Text>
               </View>
             ) : (
-              upcomingCheckIns.slice(0, CHECKIN_LIMIT).map((c, index) => {
+              arrivals.slice(0, CHECKIN_LIMIT).map(({ c, state }, index) => {
                 const property = propertyById[c.propertyId];
                 const time = checkInTimeLabel(property, lang);
+                // Light keeps today's "link ready" line; Pro says where the link stands.
+                const linkMeta = !isPro
+                  ? { icon: 'link-outline' as const, label: t.dashboardHost.checkInLinkReady, tone: 'primary' as const }
+                  : state === 'filled'
+                    ? { icon: 'checkmark-circle-outline' as const, label: cs.filled(idCount(c)), tone: 'success' as const }
+                    : state === 'sent'
+                      ? { icon: 'chatbubble-ellipses-outline' as const, label: cs.sentWaiting, tone: 'accent' as const }
+                      : state === 'willSend'
+                        ? { icon: 'time-outline' as const, label: cs.willSend, tone: 'neutral' as const }
+                      : state === 'failed'
+                        ? { icon: 'alert-circle-outline' as const, label: cs.sendFailed, tone: 'danger' as const }
+                        : { icon: 'link-outline' as const, label: cs.notSent, tone: 'neutral' as const };
+                const openFilled = () => router.push({ pathname: '/host/checkin/[id]', params: { id: c.id, propertyId: c.propertyId } });
                 return (
                   <Reveal key={c.id} delay={100 + index * 30}>
                     <PropertyRow
@@ -878,14 +954,20 @@ function HostDashboardScreen() {
                       meta={[
                         { icon: 'people-outline', label: t.common.guestsCount(c.guestCount || 1) },
                         ...(time ? [{ icon: 'time-outline' as const, label: t.dashboardHost.checkInAt(time) }] : []),
-                        { icon: 'link-outline', label: t.dashboardHost.checkInLinkReady, tone: 'primary' as const },
+                        linkMeta,
                       ]}
-                      onPress={() => setOpenCheckIn(c)}
+                      onPress={() => (state === 'filled' ? openFilled() : setOpenCheckIn(c as PendingCheckIn))}
                       onDismiss={() => handleDismissCheckIn(c)}
                       showChevron={false}
                       right={
+                        state === 'filled' ? (
+                          <Pressable style={styles.viewButton} onPress={openFilled} accessibilityRole="button">
+                            <Ionicons name="eye-outline" size={14} color={colors.ink} />
+                            <Text style={styles.viewButtonText}>{cs.view}</Text>
+                          </Pressable>
+                        ) : state === 'sent' ? undefined : (
                         <View style={styles.linkActions}>
-                          <Pressable style={styles.linkButton} onPress={() => handleCopyCheckInLink(c)}>
+                          <Pressable style={styles.linkButton} onPress={() => handleCopyCheckInLink(c as PendingCheckIn)}>
                             <Ionicons
                               name={copiedId === c.id ? 'checkmark' : 'link-outline'}
                               size={13}
@@ -898,11 +980,12 @@ function HostDashboardScreen() {
                             accessibilityRole="button"
                             accessibilityLabel="WhatsApp"
                             disabled={busyId === c.id}
-                            onPress={() => handleShareCheckInLink(c)}
+                            onPress={() => handleShareCheckInLink(c as PendingCheckIn)}
                           >
                             <Ionicons name="logo-whatsapp" size={15} color={colors.primary} />
                           </Pressable>
                         </View>
+                        )
                       }
                     />
                   </Reveal>
@@ -910,10 +993,10 @@ function HostDashboardScreen() {
               })
             )}
 
-            {upcomingCheckIns.length > CHECKIN_LIMIT && (
+            {arrivals.length > CHECKIN_LIMIT && (
               <Pressable style={styles.moreRow} onPress={() => router.push('/host/guests')}>
                 <Text style={styles.moreText}>
-                  {t.dashboardHost.moreArrivingSoon(upcomingCheckIns.length - CHECKIN_LIMIT)}
+                  {t.dashboardHost.moreArrivingSoon(arrivals.length - CHECKIN_LIMIT)}
                 </Text>
                 <Ionicons name="chevron-forward" size={15} color={colors.primary} style={rtlFlip} />
               </Pressable>
@@ -921,7 +1004,7 @@ function HostDashboardScreen() {
 
             {/* Dismissing is only low-stakes if it's reversible — one tap
                 brings every hidden card back. */}
-            {dismissedIds.length > 0 && (
+            {hiddenCount > 0 && (
               <Pressable
                 style={styles.moreRow}
                 onPress={async () => {
@@ -931,7 +1014,7 @@ function HostDashboardScreen() {
               >
                 <Ionicons name="eye-outline" size={15} color={colors.inkMuted} />
                 <Text style={styles.restoreText}>
-                  {t.dashboardHost.hiddenCheckIns(dismissedIds.length)}
+                  {t.dashboardHost.hiddenCheckIns(hiddenCount)}
                 </Text>
               </Pressable>
             )}
@@ -1187,6 +1270,21 @@ function HostDashboardScreen() {
                         <Ionicons name="close" size={22} color={colors.inkFaint} />
                       </Pressable>
                     </View>
+
+                    {isPro && (
+                      <View style={styles.sheetStatusRow}>
+                        <Text style={typography.caption}>{cs.linkTitle}</Text>
+                        {openCheckIn.checkInLinkSentAt ? (
+                          <StatusBadge label={cs.stepSent(new Date(openCheckIn.checkInLinkSentAt).toLocaleString(dateLocale(lang), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} tone="accent" />
+                        ) : linkState(openCheckIn, property) === 'willSend' ? (
+                          <StatusBadge label={cs.willSend} tone="neutral" />
+                        ) : openCheckIn.checkInLinkSendError ? (
+                          <Text style={[typography.caption, { color: colors.danger, fontWeight: '600' }]}>{cs.sendFailed}</Text>
+                        ) : (
+                          <StatusBadge label={cs.stepNotSent} tone="neutral" />
+                        )}
+                      </View>
+                    )}
 
                     {status && (
                       <View style={styles.sheetStatusRow}>
@@ -1638,6 +1736,17 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   linkButtonText: { fontSize: 11, fontWeight: '700', color: colors.onPrimary },
+  viewButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  viewButtonText: { fontSize: 11, fontWeight: '700', color: colors.ink },
   shareButton: {
     width: 30,
     height: 30,

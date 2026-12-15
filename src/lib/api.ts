@@ -516,6 +516,9 @@ export interface CleaningReport {
 }
 
 export interface Property {
+  /** Pro: the check-in link goes out by itself in the booking chat (checkInLinkDaysBefore days before arrival, 0 = as soon as booked). */
+  checkInLinkAuto?: boolean;
+  checkInLinkDaysBefore?: number;
   id: string;
   name: string;
   /** IANA zone the property's day is counted in (hostels' front desk). Africa/Casablanca by default. */
@@ -614,6 +617,11 @@ export interface GuestCheckIn {
   earlyCheckInTime?: string | null;
   lateCheckOutTime?: string | null;
   submittedAt?: string | null;
+  /** Set when the link was posted automatically in the Airbnb/Booking.com chat (Pro). */
+  checkInLinkSentAt?: string | null;
+  checkInLinkSendError?: string | null;
+  /** Automatic sends tried so far; the server stops at 144 (a day of retries) or when the stay has no channel chat. */
+  checkInLinkAttempts?: number;
   expiresAt?: string | null;
   nightlyRate?: string | null;
   createdAt: string;
@@ -705,6 +713,12 @@ export interface PendingCheckIn {
   lateCheckOutTime?: string | null;
   /** Backfilled from Hospitable/Airbnb's own reservation data as soon as a booking syncs — present even before the guest has filled in the online check-in form. See HospitableReservationSyncService. */
   guestPhone?: string | null;
+  /** Set when the link was posted automatically in the Airbnb/Booking.com chat (Pro). */
+  checkInLinkSentAt?: string | null;
+  /** Why the channel refused that automatic message, if it did. */
+  checkInLinkSendError?: string | null;
+  /** Automatic sends tried so far; the server stops at 144 (a day of retries) or when the stay has no channel chat. */
+  checkInLinkAttempts?: number;
   property: { id: string; name: string };
 }
 
