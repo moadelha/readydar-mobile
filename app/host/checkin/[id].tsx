@@ -45,8 +45,9 @@ export default function FilledCheckInScreen() {
         .then((list) => {
           if (cancelled) return;
           const found = list.find((x) => x.id === id) ?? null;
-          setCheckIn(found);
-          setError(found ? null : c.notFound);
+          // Only a filled check-in has guests and IDs to show.
+          setCheckIn(found?.status === 'SUBMITTED' ? found : null);
+          setError(!found ? c.notFound : found.status !== 'SUBMITTED' ? c.notFilled : null);
         })
         .catch((err) => !cancelled && setError(err instanceof ApiError ? err.message : c.error))
         .finally(() => !cancelled && setLoading(false));

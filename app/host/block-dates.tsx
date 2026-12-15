@@ -252,7 +252,8 @@ export default function BlockDatesScreen() {
           return;
         }
       }
-      if (mode !== 'offline' && primaryId && !selectedIds.includes(primaryId)) setSelectedIds((ids) => [primaryId, ...ids.filter((x) => sameCurrency(x))]);
+      // One price fits one currency; a block covers any apartment.
+      if (mode !== 'offline' && primaryId && !selectedIds.includes(primaryId)) setSelectedIds((ids) => [primaryId, ...(isPrice ? ids.filter((x) => sameCurrency(x)) : ids)]);
       if (isPrice && primaryId) {
         const rc = await api.rates.get(primaryId, start, nightsBetween(start, end), session.accessToken);
         setCurrency(rc.currency);
