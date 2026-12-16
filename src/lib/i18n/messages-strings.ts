@@ -6,6 +6,15 @@ import { useLanguage } from './language-context';
  * reads the same thing on both.
  */
 const en = {
+  tr: {
+    translate: 'Translate',
+    see: 'See translation',
+    hide: 'Hide translation',
+    translating: 'Translating…',
+    label: 'Translated',
+    same: 'Already in your language',
+    error: "Couldn't translate this message. Please try again.",
+  },
   ai: {
     suggest: 'Suggest a reply',
     suggesting: 'Writing a reply…',
@@ -95,6 +104,15 @@ const en = {
 type MessagesStrings = typeof en;
 
 const fr: MessagesStrings = {
+  tr: {
+    translate: 'Traduire',
+    see: 'Voir la traduction',
+    hide: 'Masquer la traduction',
+    translating: 'Traduction…',
+    label: 'Traduit',
+    same: 'Déjà dans votre langue',
+    error: "Impossible de traduire ce message. Réessayez.",
+  },
   ai: {
     suggest: 'Proposer une réponse',
     suggesting: 'Rédaction en cours…',
@@ -182,6 +200,15 @@ const fr: MessagesStrings = {
 };
 
 const ar: MessagesStrings = {
+  tr: {
+    translate: 'ترجمة',
+    see: 'عرض الترجمة',
+    hide: 'إخفاء الترجمة',
+    translating: 'جارٍ الترجمة…',
+    label: 'مترجم',
+    same: 'الرسالة بلغتك أصلاً',
+    error: 'تعذرت ترجمة هذه الرسالة. حاول مرة أخرى.',
+  },
   ai: {
     suggest: 'اقتراح رد',
     suggesting: 'جارٍ كتابة رد…',

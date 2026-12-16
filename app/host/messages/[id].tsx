@@ -19,7 +19,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, LoadingScreen, ErrorBanner, PhotoViewerModal } from '@/components/ui';
 import { ChannelMark } from '@/components/channel-mark';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, GuestMessage, GuestThread, RenderedMessageTemplate, ReplyDraft } from '@/lib/api';
+import { api, GuestMessage, GuestThread, MessageTranslation, RenderedMessageTemplate, ReplyDraft } from '@/lib/api';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useToast } from '@/lib/toast';
 import { useMessagesStrings, providerName } from '@/lib/i18n/messages-strings';
@@ -59,6 +59,7 @@ export default function ConversationScreen() {
   const [aiDraft, setAiDraft] = useState<ReplyDraft | null>(null);
   const [aiHiddenFor, setAiHiddenFor] = useState<string | null>(null);
   const [isSuggesting, setIsSuggesting] = useState(false);
+  const [translateAvailable, setTranslateAvailable] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   /**
    * The keyboard and the composer. The usual KeyboardAvoidingView misses
@@ -100,7 +101,11 @@ export default function ConversationScreen() {
     try {
       const res = await api.messaging.getThread(id, token);
       setThread(res.thread);
-      setMessages(res.messages);
+      // A translation shown a moment ago stays if the reload raced its save.
+      setMessages((prev) => {
+        const kept = new Map(prev.filter((x) => x.translation).map((x) => [x.id, x.translation]));
+        return res.messages.map((x) => (x.translation || !kept.has(x.id) ? x : { ...x, translation: kept.get(x.id) }));
+      });
       // A draft prepared when the guest wrote (host setting), while it still answers their latest message.
       setAiDraft((prev) => res.draft ?? (prev && res.messages[res.messages.length - 1]?.id === prev.forMessageId ? prev : null));
       setError(null);
@@ -123,7 +128,10 @@ export default function ConversationScreen() {
     if (!token) return;
     api.messaging
       .settings(token)
-      .then((s) => setAiAvailable(!!s.aiAvailable))
+      .then((s) => {
+        setAiAvailable(!!s.aiAvailable);
+        setTranslateAvailable(!!s.translateAvailable);
+      })
       .catch(() => setAiAvailable(false));
   }, [token]);
 
@@ -140,6 +148,19 @@ export default function ConversationScreen() {
     }
   }
 
+  async function translateMessage(messageId: string): Promise<MessageTranslation | null> {
+    if (!token || !id) return null;
+    try {
+      const t = await api.messaging.translateMessage(id, messageId, lang, token);
+      // Kept on the message, so it shows again if the screen re-renders.
+      setMessages((prev) => prev.map((x) => (x.id === messageId ? { ...x, translation: t } : x)));
+      return t;
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : m.tr.error, 'error');
+      return null;
+    }
+  }
+
   function applyAiDraft() {
     if (!aiDraft) return;
     // Into the message box: the host reads it, can change it, and sends it themselves.
@@ -147,7 +168,8 @@ export default function ConversationScreen() {
     setAiHiddenFor(aiDraft.forMessageId);
   }
 
-  const dayLocale = dateLocale(useLanguage().lang);
+  const { lang } = useLanguage();
+  const dayLocale = dateLocale(lang);
   const groups = useMemo(() => groupByDay(messages, dayLocale), [messages, dayLocale]);
 
   async function send() {
@@ -330,7 +352,7 @@ export default function ConversationScreen() {
           <View key={group.day} style={{ gap: spacing.sm }}>
             <Text style={[typography.caption, styles.centered]}>{group.label}</Text>
             {group.messages.map((msg) => (
-              <Bubble key={msg.id} msg={msg} onOpenImage={setViewerUrl} />
+              <Bubble key={msg.id} msg={msg} onOpenImage={setViewerUrl} canTranslate={translateAvailable} onTranslate={translateMessage} />
             ))}
           </View>
         ))}
@@ -432,9 +454,24 @@ export default function ConversationScreen() {
   );
 }
 
-function Bubble({ msg, onOpenImage }: { msg: GuestMessage; onOpenImage: (url: string) => void }) {
+function Bubble({
+  msg,
+  onOpenImage,
+  canTranslate,
+  onTranslate,
+}: {
+  msg: GuestMessage;
+  onOpenImage: (url: string) => void;
+  canTranslate: boolean;
+  onTranslate: (messageId: string) => Promise<MessageTranslation | null>;
+}) {
   const m = useMessagesStrings();
-  const locale = dateLocale(useLanguage().lang);
+  const { lang } = useLanguage();
+  const locale = dateLocale(lang);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  // A translation into the language the app is shown in (saved earlier, or just made).
+  const saved = msg.translation && msg.translation.language === lang ? msg.translation : null;
   if (msg.sender === 'SYSTEM') {
     return <Text style={styles.systemBubble}>{msg.body}</Text>;
   }
@@ -455,10 +492,41 @@ function Bubble({ msg, onOpenImage }: { msg: GuestMessage; onOpenImage: (url: st
             </Pressable>
           ),
         )}
+        {showTranslation && saved && (
+          <View style={styles.translation}>
+            {saved.same ? (
+              <Text style={styles.translationLabel}>{m.tr.same}</Text>
+            ) : (
+              <>
+                <Text style={styles.translationLabel}>{m.tr.label}</Text>
+                <Text style={styles.translationText}>{saved.text}</Text>
+              </>
+            )}
+          </View>
+        )}
         <Text style={[styles.bubbleMeta, mine && { color: 'rgba(255,255,255,0.75)' }]}>
           {mine && msg.sentByName ? `${msg.sentByName} · ` : ''}
           {new Date(msg.sentAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
         </Text>
+        {msg.sender === 'GUEST' && !!msg.body?.trim() && (saved || canTranslate) && (
+          <Pressable
+            onPress={async () => {
+              if (showTranslation) return setShowTranslation(false);
+              if (saved) return setShowTranslation(true);
+              setIsTranslating(true);
+              const t = await onTranslate(msg.id);
+              setIsTranslating(false);
+              if (t) setShowTranslation(true);
+            }}
+            disabled={isTranslating}
+            hitSlop={8}
+            style={styles.translateLink}
+            accessibilityRole="button"
+          >
+            {isTranslating ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="language-outline" size={13} color={colors.primary} />}
+            <Text style={styles.translateLinkText}>{isTranslating ? m.tr.translating : showTranslation ? m.tr.hide : saved ? m.tr.see : m.tr.translate}</Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -524,6 +592,11 @@ const styles = StyleSheet.create({
   bubbleMine: { backgroundColor: colors.primary, borderBottomRightRadius: 6 },
   bubbleTheirs: { backgroundColor: colors.white, borderBottomLeftRadius: 6, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   bubbleText: { fontSize: 15, lineHeight: 20, color: colors.ink },
+  translation: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border, gap: 2 },
+  translationLabel: { fontSize: 11, fontWeight: '600', color: colors.inkMuted },
+  translationText: { fontSize: 15, lineHeight: 20, color: colors.ink },
+  translateLink: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, alignSelf: 'flex-start', minHeight: 24 },
+  translateLinkText: { fontSize: 12, fontWeight: '600', color: colors.primary },
   bubbleMeta: { fontSize: 10, color: colors.inkFaint, alignSelf: 'flex-end' },
   attachmentImage: { width: 200, height: 150, borderRadius: radius.sm, backgroundColor: colors.border },
   attachmentLink: { flexDirection: 'row', alignItems: 'center', gap: 4 },

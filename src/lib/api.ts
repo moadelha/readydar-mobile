@@ -1311,6 +1311,15 @@ export interface GuestMessage {
   sentAt: string;
   /** Team member who replied from ReadyDar, when known. */
   sentByName: string | null;
+  /** A translation asked for earlier (Translate button), kept on the server. */
+  translation?: MessageTranslation | null;
+}
+
+/** A guest message in the host's language. same: the guest already wrote in it. */
+export interface MessageTranslation {
+  language: 'EN' | 'FR' | 'AR';
+  text: string;
+  same: boolean;
 }
 
 export interface MessageTemplate {
@@ -1866,7 +1875,10 @@ export const api = {
     /** AI drafts a reply to the guest's latest message. Never sent by itself: the host checks it and presses send. */
     suggestReply: (id: string, token: string) => request<ReplyDraft>(`/messaging/threads/${id}/suggest-reply`, { method: 'POST', token }),
     /** Inbox settings; aiAvailable says whether the reply assistant is set up on the server. */
-    settings: (token: string) => request<{ aiAvailable: boolean; replyDrafts?: boolean }>('/messaging/settings', { token }),
+    settings: (token: string) => request<{ aiAvailable: boolean; replyDrafts?: boolean; translateAvailable?: boolean }>('/messaging/settings', { token }),
+    /** A guest message in this language; a saved one comes back with no AI call. */
+    translateMessage: (threadId: string, messageId: string, lang: string, token: string) =>
+      request<MessageTranslation & { messageId: string }>(`/messaging/threads/${threadId}/messages/${messageId}/translate?lang=${lang}`, { method: 'POST', token }),
     send: (id: string, message: string, token: string) =>
       request<GuestMessage>(`/messaging/threads/${id}/messages`, { method: 'POST', body: { message }, token }),
     /** The conversation for one stay (Reservation id), if the booking came with one. */
