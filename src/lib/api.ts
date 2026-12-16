@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import { storeSafeMessage } from './store-rules';
+import { clearHomeCache } from './home-cache';
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ??
@@ -115,6 +116,7 @@ export async function readStoredSession(): Promise<StoredSession | null> {
       await SecureStore.deleteItemAsync(SESSION_KEY);
       return null;
     }
+    noteToken(stored.accessToken, false);
     return stored as StoredSession;
   } catch {
     return null;
@@ -122,11 +124,71 @@ export async function readStoredSession(): Promise<StoredSession | null> {
 }
 
 export async function writeStoredSession(session: StoredSession) {
+  noteToken(session.accessToken, true);
   await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
 }
 
 export async function clearStoredSession() {
+  latestToken = null;
   await SecureStore.deleteItemAsync(SESSION_KEY);
+  await clearHomeCache();
+}
+
+// --- Access token freshness ----------------------------------------------------
+
+/**
+ * The newest access token this app holds. `receivedAt` is when it arrived
+ * (null when it was read back from storage). Screens keep the token they were
+ * mounted with; requests swap in this one, so a refresh doesn't have to
+ * reload every screen to hand out the new token.
+ */
+let latestToken: { token: string; receivedAt: number | null } | null = null;
+
+function noteToken(token: string, fresh: boolean) {
+  if (latestToken?.token === token) return;
+  latestToken = { token, receivedAt: fresh ? Date.now() : null };
+}
+
+function tokenTimes(token: string): { iat: number | null; exp: number } | null {
+  try {
+    const part = token.split('.')[1];
+    if (!part || typeof atob !== 'function') return null;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+    if (typeof payload.exp !== 'number') return null;
+    return { iat: typeof payload.iat === 'number' ? payload.iat : null, exp: payload.exp };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Under a minute left? Counted from when the token arrived when we know it
+ * (a phone clock that's off would otherwise refresh on every request), else
+ * by the phone's clock — at most once, since the refreshed token's arrival
+ * is known.
+ */
+function tokenExpiresSoon(token: string): boolean {
+  const times = tokenTimes(token);
+  if (!times) return false;
+  const MARGIN_S = 60;
+  if (latestToken?.token === token && latestToken.receivedAt !== null && times.iat !== null) {
+    return Date.now() > latestToken.receivedAt + (times.exp - times.iat - MARGIN_S) * 1000;
+  }
+  return Date.now() / 1000 > times.exp - MARGIN_S;
+}
+
+/**
+ * The token to send: the newest one held, refreshed first if it's about to
+ * expire. Asking before the API says no saves a rejected round trip for
+ * every call a screen makes when the app opens after 15 minutes.
+ */
+export async function freshToken(token: string): Promise<string> {
+  const current = latestToken?.token ?? token;
+  if (!tokenExpiresSoon(current)) return current;
+  const refreshed = await refreshAccessToken();
+  // Couldn't refresh: send what we have; a 401 still takes the old path.
+  return refreshed.token ?? current;
 }
 
 // --- Silent token refresh ----------------------------------------------------
@@ -209,6 +271,9 @@ interface RequestOptions {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}, isRetry = false): Promise<T> {
+  if (options.token && !isRetry && !path.startsWith('/auth/')) {
+    options = { ...options, token: await freshToken(options.token) };
+  }
   const res = await fetch(`${API_URL}${path}`, {
     method: options.method ?? 'GET',
     headers: {
@@ -266,6 +331,7 @@ async function requestForm<T>(
     // React Native's fetch/FormData accepts this shape directly.
     formData.append(key, { uri: file.uri, name: file.name, type: file.type } as any);
   }
+  if (options.token && !isRetry) options = { ...options, token: await freshToken(options.token) };
 
   const res = await fetch(`${API_URL}${path}`, {
     method: options.method ?? 'POST',
@@ -1838,6 +1904,8 @@ export const api = {
       request<GuestCheckIn[]>(`/properties/${propertyId}/checkins`, { token }),
     /** Every check-in across all of the host's properties, grouped client-side by property. */
     listAll: (token: string) => request<AllCheckIn[]>('/checkins/all', { token }),
+    /** Only what Home needs: filled check-ins from the last 14 days or still to arrive. */
+    listForHome: (token: string) => request<AllCheckIn[]>('/checkins/all?scope=home', { token }),
     /**
      * Only the check-in links still worth acting on — PENDING and not yet
      * past expiry — soonest first. Server-filtered; see `PendingCheckIn`.

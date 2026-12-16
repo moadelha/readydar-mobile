@@ -13,6 +13,7 @@ import {
   CalendarEvent,
   PendingCheckIn,
   AllCheckIn,
+  CheckInGuestEntry,
   Property,
   resolveCheckInUrl,
   propertyCoverUrl,
@@ -36,6 +37,7 @@ import {
 import { stayLabel } from '@/lib/checkin-groups';
 import { todayIso, addDaysIso, dateLocale } from '@/lib/calendar-visuals';
 import { addDismissed, clearDismissed, pruneDismissed } from '@/lib/dismissed';
+import { readHomeCache, writeHomeCache } from '@/lib/home-cache';
 import {
   buildNotifications,
   notificationTime,
@@ -99,6 +101,27 @@ function guestLabel(item: PendingCheckIn | AllCheckIn, t: Dict) {
 /** Pro: where an arrival's check-in link stands. Filled wins; then sent in the booking chat; then refused; else not sent. */
 type LinkState = 'filled' | 'sent' | 'willSend' | 'failed' | 'notSent';
 type Arrival = { c: PendingCheckIn | AllCheckIn; state: LinkState };
+/**
+ * A filled check-in as Home saves it on the phone: no ID numbers, contact
+ * details or photo links — Home only counts the photos.
+ */
+function withoutIdDetails(c: AllCheckIn): AllCheckIn {
+  const { idNumber, idType, nationality, guestEmail, guestPhone, ...rest } = c;
+  return {
+    ...rest,
+    idPhotoUrl: c.idPhotoUrl ? 'saved' : null,
+    guests: c.guests?.map((g) => ({ idPhotoUrl: g.idPhotoUrl ? 'saved' : null }) as CheckInGuestEntry),
+  };
+}
+
+/** What Home saves on the phone for the next app open — see lib/home-cache. */
+type HomeSnapshot = {
+  statusList: PropertyStatusItem[];
+  todayList: CalendarEvent[];
+  tomorrowList: CalendarEvent[];
+  checkIns: PendingCheckIn[];
+  everyCheckIn: AllCheckIn[];
+};
 
 /** The server's limit on automatic sends (a day of retries every 10 minutes); it also sets it when the stay has no channel chat. */
 const LINK_MAX_ATTEMPTS = 144;
@@ -294,13 +317,23 @@ function HostDashboardScreen() {
         // /checkins/pending, not /checkins/all — the server already drops
         // anything submitted or past its expiry, so the years of stale links
         // a pre-fix Hospitable backfill created never reach this screen.
-        api.checkins.listPendingForHost(session.accessToken).catch(() => [] as PendingCheckIn[]),
+        // A co-host without check-ins would only be refused (403) on every load.
+        canCheckins ? api.checkins.listPendingForHost(session.accessToken).catch(() => [] as PendingCheckIn[]) : ([] as PendingCheckIn[]),
         // ...and /checkins/all *as well*, for the notification bell, which
         // needs the opposite set: the ones a guest has already submitted.
         // Tolerated separately so the heaviest call on this screen failing
         // costs the host their bell, not their dashboard.
-        api.checkins.listAll(session.accessToken).catch(() => [] as AllCheckIn[]),
+        // scope=home: only filled ones from the last 14 days or still to arrive.
+        canCheckins ? api.checkins.listForHome(session.accessToken).catch(() => [] as AllCheckIn[]) : ([] as AllCheckIn[]),
       ]);
+      writeHomeCache<HomeSnapshot>(session.user.id, today, {
+        statusList,
+        todayList,
+        tomorrowList,
+        checkIns,
+        everyCheckIn: everyCheckIn.map(withoutIdDetails),
+      });
+      loadedOnce.current = true;
       setOverview(statusList);
       setTodayEvents(todayList);
       setTomorrowEvents(tomorrowList);
@@ -321,7 +354,24 @@ function HostDashboardScreen() {
       setIsLoading(false);
       setRefreshing(false);
     }
-  }, [session, t]);
+  }, [session, t, canCheckins]);
+
+  // Opening the app: show the last Home saved today straight away; load()
+  // replaces it as soon as the fresh copy arrives.
+  const loadedOnce = useRef(false);
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (!userId) return;
+    readHomeCache<HomeSnapshot>(userId, todayIso()).then((saved) => {
+      if (!saved || loadedOnce.current) return;
+      setOverview(saved.statusList);
+      setTodayEvents(saved.todayList);
+      setTomorrowEvents(saved.tomorrowList);
+      setPendingCheckIns(saved.checkIns);
+      setAllCheckIns(saved.everyCheckIn);
+      setIsLoading(false);
+    });
+  }, [userId]);
 
   useFocusEffect(
     useCallback(() => {

@@ -102,13 +102,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [router]);
 
   useEffect(() => {
-    // Keeps React state in step with every silent, 401-triggered token
-    // refresh api.ts performs — see registerSessionRefreshHandler's doc
-    // comment for the bug this closes (a stale accessToken in every
-    // screen's `session` otherwise causes redundant, sometimes-losing
-    // refresh races on the very next request).
+    // A silent token refresh only changes React state when the user's own
+    // details changed (a co-host's permissions, a name). A new token alone
+    // doesn't: api.ts sends the newest token whatever a screen passes, and
+    // a new `session` object made every open screen load all over again —
+    // twice on each app open after 15 minutes.
     registerSessionRefreshHandler((next) => {
-      setSession(next);
+      setSession((prev) =>
+        prev && prev.user.id === next.user.id && JSON.stringify(prev.user) === JSON.stringify(next.user) ? prev : next,
+      );
     });
   }, []);
 
@@ -155,7 +157,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Before the session goes: the API needs it to know whose phone this was.
       await unregisterPush(session.accessToken);
       try {
-        await api.auth.logout(session.refreshToken);
+        // The stored pair: a silent refresh rotates it without touching `session`.
+        const stored = await readStoredSession();
+        await api.auth.logout((stored ?? session).refreshToken);
       } catch {
         // Best-effort — clear locally regardless.
       }

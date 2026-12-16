@@ -1,5 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import { freshToken } from './api';
 
 /**
  * Downloads a remote file (a PDF, an ID photo, etc — anything reachable by
@@ -21,7 +22,12 @@ export async function downloadAndShare(
   headers?: Record<string, string>,
 ) {
   const fileUri = `${FileSystem.cacheDirectory}${filename}`;
-  const { uri } = await FileSystem.downloadAsync(url, fileUri, headers ? { headers } : undefined);
+  // Screens pass the token they were opened with; send the newest one.
+  const auth = headers?.Authorization?.match(/^Bearer (.+)$/);
+  if (headers && auth) headers = { ...headers, Authorization: `Bearer ${await freshToken(auth[1])}` };
+  const { uri, status } = await FileSystem.downloadAsync(url, fileUri, headers ? { headers } : undefined);
+  // downloadAsync doesn't fail on an error answer: it saves the error as the file.
+  if (status < 200 || status >= 300) throw new Error(`Download failed (${status})`);
 
   const canShare = await Sharing.isAvailableAsync();
   if (!canShare) {
