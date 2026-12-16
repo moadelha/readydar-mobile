@@ -967,9 +967,13 @@ export interface CalendarEvent {
   groupKey?: string | null;
   /** Set on a collapsed booking (src/lib/hostel.ts), not by the API: how many rooms/beds it holds. */
   groupSize?: number;
+  /** Set on a collapsed booking, not by the API: how many of its rooms/beds have none placed yet. */
+  unplacedUnits?: number;
   /** Front desk: when the guest was marked arrived / gone (null = not yet). */
   checkedInAt?: string | null;
   checkedOutAt?: string | null;
+  /** Channel bookings: the arrival time the guest gave ("14:00", "14:00 - 15:00"), as sent. */
+  arrivalTime?: string | null;
   /** Registered at the desk as a walk-in. */
   walkIn?: boolean;
   /** Channel name for bookings that came through the channel manager ("Hostelworld"…). */
@@ -1565,6 +1569,13 @@ export const api = {
   frontDesk: {
     status: (body: StayRef & { action: 'CHECK_IN' | 'CHECK_OUT' | 'UNDO_CHECK_IN' | 'UNDO_CHECK_OUT' }, token: string) =>
       request<{ checkedInAt: string | null; checkedOutAt: string | null }>('/front-desk/status', { method: 'POST', body, token }),
+    /** What each stay still owes at the desk (`due`), for today's lists. */
+    balances: (stays: StayRef[], token: string) =>
+      request<{ reservationId: string | null; checkInId: string | null; owed: number; due: number; depositExpected: boolean }[]>('/front-desk/balances', {
+        method: 'POST',
+        body: { stays },
+        token,
+      }),
     /** A walk-in: a booking from today, with a check-in link. */
     walkIn: (propertyId: string, body: NewStayPayload, token: string) =>
       request<NewStayResult>(`/front-desk/walk-in/${propertyId}`, { method: 'POST', body, token }),

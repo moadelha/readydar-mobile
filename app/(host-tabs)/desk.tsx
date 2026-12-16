@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Alert, Platform } from 'react-native';
 import { useFocusEffect, useRouter, Redirect } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -12,7 +12,7 @@ import { api, CalendarEvent, HousekeepingBoard, Property, resolveCheckInUrl } fr
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useHostelStrings } from '@/lib/i18n/hostel-strings';
-import { useDeskStrings } from '@/lib/i18n/desk-strings';
+import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
 import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { QuickAction } from '@/components/desk-ui';
@@ -21,7 +21,25 @@ import { collapseRoomGroups, guestNameOf, propertyDay, stayRef, unitLabel } from
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { formatDay } from '@/lib/dates';
 import { useToast } from '@/lib/toast';
-import { colors, radius, spacing, typography } from '@/theme';
+import { colors, fonts, radius, spacing, typography } from '@/theme';
+import {
+  ARRIVAL_GROUPS,
+  DEPARTURE_GROUPS,
+  arrivalGroup,
+  arrivalMinutes,
+  bedStateOf,
+  clockMinutes,
+  clockText,
+  defaultMode,
+  departureGroup,
+  nextArrivalStep,
+  nextDepartureStep,
+  nowMinutes,
+  stayKey,
+  type ArrivalGroup,
+  type BedState,
+  type NextStep,
+} from '@/lib/desk-day';
 
 type Action = 'CHECK_IN' | 'CHECK_OUT' | 'UNDO_CHECK_IN' | 'UNDO_CHECK_OUT';
 
@@ -54,6 +72,16 @@ export default function DeskScreen() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [board, setBoard] = useState<HousekeepingBoard | null>(null);
   const rd = useRedesignStrings().desk;
+  const canPay = has('REPORTS');
+  /** What each open stay still owes at the desk; null = unknown (no money access, or not loaded). */
+  const [dues, setDues] = useState<Map<string, number> | null>(null);
+  const [loadedAt, setLoadedAt] = useState(0);
+  const [mode, setMode] = useState<'in' | 'out' | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  /** Ready-to-go guests the desk unticked (not leaving yet). */
+  const [unticked, setUnticked] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const duesSeq = useRef(0);
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -71,6 +99,7 @@ export default function DeskScreen() {
       setProperties(list);
       setEvents(cal);
       setBoard(hk);
+      setLoadedAt(Date.now());
     } catch (err) {
       setError(err instanceof ApiError ? err.message : s.loadError);
     } finally {
@@ -119,6 +148,72 @@ export default function DeskScreen() {
     };
   }, [board, propertyFilter]);
 
+  const tzOf = useMemo(() => new Map(properties.map((p) => [p.id, p.timezone])), [properties]);
+  const nowOf = (e: CalendarEvent) => nowMinutes(tzOf.get(e.propertyId));
+  const dueOf = (e: CalendarEvent) => dues?.get(stayKey(e));
+
+  // Balances of the stays still to settle; again after every reload (a payment made on the pay screen).
+  const openStays = useMemo(
+    () => [...arrivals.filter((e) => !e.checkedInAt), ...departures.filter((e) => !e.checkedOutAt)],
+    [arrivals, departures],
+  );
+  const openKey = openStays.map(stayKey).join(',');
+  useEffect(() => {
+    if (!session || !canPay) {
+      setDues(null);
+      return;
+    }
+    const seq = ++duesSeq.current;
+    if (!openStays.length) {
+      setDues(new Map());
+      return;
+    }
+    api.frontDesk
+      .balances(openStays.map(stayRef), session.accessToken)
+      .then((rows) => {
+        if (seq === duesSeq.current) setDues(new Map(rows.map((r) => [(r.reservationId ?? r.checkInId) as string, r.due])));
+      })
+      .catch(() => seq === duesSeq.current && setDues(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey, loadedAt, session, canPay]);
+
+  // Mornings open on check-outs, the rest of the day on check-ins (once; the desk can switch).
+  useEffect(() => {
+    if (mode !== null || isLoading) return;
+    const open = departures.filter((e) => !e.checkedOutAt);
+    setMode(defaultMode(nowMinutes(properties[0]?.timezone), open.length));
+  }, [mode, isLoading, departures, properties]);
+
+  const inView = useMemo(() => {
+    const open = arrivals.filter((e) => !e.checkedInAt);
+    const rows = open.map((e) => {
+      const bed = bedStateOf(e, board);
+      return { e, bed, due: dueOf(e), group: arrivalGroup(e, nowOf(e)), at: arrivalMinutes(e) };
+    });
+    const groups = ARRIVAL_GROUPS.map((g) => ({
+      g,
+      rows: rows.filter((r) => r.group === g).sort((a, b) => (a.at ?? 9999) - (b.at ?? 9999) || guestNameOf(a.e).localeCompare(guestNameOf(b.e))),
+    })).filter((x) => x.rows.length);
+    const ready = rows.filter((r) => nextArrivalStep(r.bed, r.due, canPay).kind === 'checkIn' && r.bed.kind !== 'making').length;
+    const making = rows.reduce((n, r) => n + (r.bed.kind === 'making' ? r.bed.total - r.bed.made : 0), 0);
+    const toTake = rows.reduce((n, r) => n + Math.max(0, r.due ?? 0), 0);
+    return { groups, ready, making, toTake, open: open.length, done: arrivals.filter((e) => e.checkedInAt) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrivals, board, dues, canPay, tzOf]);
+
+  const outView = useMemo(() => {
+    const open = departures.filter((e) => !e.checkedOutAt);
+    const rows = open.map((e) => ({ e, due: dueOf(e), group: departureGroup(e, dueOf(e)) }));
+    const byName = (a: { e: CalendarEvent }, b: { e: CalendarEvent }) => guestNameOf(a.e).localeCompare(guestNameOf(b.e));
+    const groups = [...DEPARTURE_GROUPS, 'unknown' as const]
+      .map((g) => ({ g, rows: rows.filter((r) => r.group === g).sort(byName) }))
+      .filter((x) => x.rows.length);
+    const owed = rows.reduce((n, r) => n + Math.max(0, r.due ?? 0), 0);
+    const late = rows.filter((r) => r.e.lateCheckOutRequested).length;
+    return { groups, owed, late, open: open.length, done: departures.filter((e) => e.checkedOutAt) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [departures, dues]);
+
   async function act(e: CalendarEvent, action: Action) {
     if (!session) return;
     setBusyId(`${e.id}:${action}`);
@@ -138,6 +233,49 @@ export default function DeskScreen() {
       setBusyId(null);
     }
   }
+
+  function confirmCheckOutAll(list: CalendarEvent[]) {
+    const title = ds.checkOutAllTitle(list.length);
+    if (Platform.OS === 'web') {
+      // RN-web's Alert does nothing.
+      if (typeof window !== 'undefined' && window.confirm(`${title}\n${ds.checkOutAllBody}`)) checkOutAll(list);
+      return;
+    }
+    Alert.alert(title, ds.checkOutAllBody, [
+      { text: ds.cancel, style: 'cancel' },
+      { text: ds.doCheckOut, onPress: () => checkOutAll(list) },
+    ]);
+  }
+
+  /** One call per booking, in turn; a failed one stays on the list to try again. */
+  async function checkOutAll(list: CalendarEvent[]) {
+    if (!session || bulkBusy) return;
+    setBulkBusy(true);
+    let done = 0;
+    for (const e of list) {
+      try {
+        const res = await api.frontDesk.status({ ...stayRef(e), action: 'CHECK_OUT' }, session.accessToken);
+        done++;
+        setEvents((prev) =>
+          prev.map((x) =>
+            (e.groupKey && x.groupKey === e.groupKey) || x.id === e.id ? { ...x, checkedInAt: res.checkedInAt, checkedOutAt: res.checkedOutAt } : x,
+          ),
+        );
+      } catch {
+        // Counted below.
+      }
+    }
+    setBulkBusy(false);
+    toast.show(done === list.length ? ds.checkOutAllDone(done) : ds.checkOutAllSome(done, list.length), done === list.length ? undefined : 'error');
+  }
+
+  function runStep(e: CalendarEvent, step: NextStep) {
+    if (step.kind === 'pickBed') router.push('/host/beds');
+    else if (step.kind === 'pay') router.push({ pathname: '/host/desk/pay', params: { ...stayRef(e), name: guestNameOf(e) } });
+    else act(e, step.kind === 'checkIn' ? 'CHECK_IN' : 'CHECK_OUT');
+  }
+
+  const money = (n: number) => formatMad(n, lang);
 
   async function copyMessage(e: CalendarEvent) {
     if (!e.checkInToken) return;
@@ -162,141 +300,286 @@ export default function DeskScreen() {
     return e.source ? t.sourceLabel[e.source as keyof typeof t.sourceLabel] ?? null : null;
   }
 
-  function renderStayRow(e: CalendarEvent, mode: 'arrival' | 'departure') {
-    const nights = Math.max(1, Math.round((Date.parse(e.endDate) - Date.parse(e.date)) / 86_400_000));
-    const meta = [sourceLine(e), e.guestCount ? t.common.guestsCount(e.guestCount) : null, t.calendarHost.nightsCount(nights)]
-      .filter(Boolean)
-      .join(' · ');
-    const done = mode === 'arrival' ? !!e.checkedInAt : !!e.checkedOutAt;
-    const doneAt = mode === 'arrival' ? e.checkedInAt : e.checkedOutAt;
-    const action: Action = mode === 'arrival' ? (done ? 'UNDO_CHECK_IN' : 'CHECK_IN') : done ? 'UNDO_CHECK_OUT' : 'CHECK_OUT';
+  function arrivalChips(e: CalendarEvent, bed: BedState, due: number | undefined) {
+    const chips: { tone: Tone; label: string }[] = [];
+    const room = e.roomTypeKind === 'PRIVATE';
+    if (bed.kind === 'ready') chips.push({ tone: 'ok', label: room ? ds.roomReady : ds.bedReady });
+    else if (bed.kind === 'making') chips.push({ tone: 'warn', label: bed.total > 1 ? ds.bedsMade(bed.made, bed.total) : ds.bedMaking });
+    else if (bed.kind === 'none') chips.push({ tone: 'bad', label: ds.noBed });
+    if (due !== undefined) chips.push(due > 0 ? { tone: 'warn', label: ds.atDesk(money(due)) } : { tone: 'ok', label: ds.paidChip });
+    if (e.checkInId) chips.push(e.checkInStatus === 'SUBMITTED' ? { tone: 'ok', label: ds.idFilled } : { tone: 'warn', label: ds.idMissing });
+    return chips;
+  }
+
+  function departureChips(e: CalendarEvent, due: number | undefined) {
+    const chips: { tone: Tone; label: string }[] = [];
+    if (due !== undefined) chips.push(due > 0 ? { tone: 'bad', label: ds.owes(money(due)) } : { tone: 'ok', label: ds.paidChip });
+    if (e.lateCheckOutRequested) {
+      const at = clockMinutes(e.lateCheckOutTime);
+      chips.push({ tone: 'info', label: at !== null ? ds.lateOut(clockText(at)) : ds.lateOutNoTime });
+    }
+    return chips;
+  }
+
+  /** A stay still to settle: who, where, what's missing, and one button for the next step. */
+  function renderOpenRow(e: CalendarEvent, kind: 'arrival' | 'departure', info: { bed?: BedState; due?: number; late?: boolean; primary?: boolean }) {
+    const step = kind === 'arrival' ? nextArrivalStep(info.bed ?? { kind: 'unknown', made: 0, total: 0 }, info.due, canPay) : nextDepartureStep(info.due, canPay);
+    const at = kind === 'arrival' ? arrivalMinutes(e) : e.lateCheckOutRequested ? clockMinutes(e.lateCheckOutTime) : null;
+    const chips = kind === 'arrival' ? arrivalChips(e, info.bed!, info.due) : departureChips(e, info.due);
+    const action: Action = kind === 'arrival' ? 'CHECK_IN' : 'CHECK_OUT';
     const busy = busyId === `${e.id}:${action}`;
-    const detailsMissing = mode === 'arrival' && !!e.checkInId && e.checkInStatus !== 'SUBMITTED';
+    const detailsMissing = kind === 'arrival' && !!e.checkInId && e.checkInStatus !== 'SUBMITTED';
+    // One main button on the screen: the next guest who is ready. The others are outlined.
+    const filled = !!info.primary && (step.kind === 'checkIn' || step.kind === 'checkOut');
+    const showPay = canPay && step.kind !== 'pay' && info.due !== 0;
+    const label =
+      step.kind === 'pickBed' ? ds.doPickBed : step.kind === 'pay' ? ds.doTake(money(step.amount)) : step.kind === 'checkIn' ? ds.doCheckIn : ds.doCheckOut;
+    const meta = [sourceLine(e), roomsLine(e)].filter(Boolean).join(' · ');
 
     return (
-      <View style={[styles.rowWrap, done && styles.rowDone]}>
-        <View style={styles.row}>
-          <View style={{ flex: 1, minWidth: 0 }}>
+      <View style={styles.rowWrap}>
+        <View style={styles.rowTop}>
           <Text style={styles.name} numberOfLines={1}>
             {guestNameOf(e)}
           </Text>
-          {roomsLine(e) ? (
-            <Text style={styles.rooms} numberOfLines={2}>
-              {roomsLine(e)}
-            </Text>
-          ) : null}
-          <Text style={styles.meta} numberOfLines={1}>
+          {at !== null ? <Text style={[styles.time, info.late && { color: colors.dangerStrong }]}>{clockText(at)}</Text> : null}
+        </View>
+        {meta ? (
+          <Text style={styles.meta} numberOfLines={2}>
             {meta}
           </Text>
+        ) : null}
+        {chips.length > 0 && (
           <View style={styles.chips}>
-            <View style={[styles.chip, done ? styles.chipDone : styles.chipMuted]}>
-              <Text style={[styles.chipText, done && { color: colors.success }]}>
-                {done && doneAt
-                  ? mode === 'arrival'
-                    ? s.arrivedAt(time(doneAt))
-                    : s.leftAt(time(doneAt))
-                  : mode === 'arrival'
-                    ? s.expected
-                    : s.stillHere}
-              </Text>
-            </View>
-            {mode === 'arrival' && e.checkInId ? (
-              <View style={[styles.chip, detailsMissing ? styles.chipWarn : styles.chipDone]}>
-                <Text style={[styles.chipText, { color: detailsMissing ? colors.warning : colors.success }]}>
-                  {detailsMissing ? s.detailsMissing : s.detailsDone}
-                </Text>
-              </View>
+            {chips.map((c) => (
+              <StatusChip key={c.label} tone={c.tone} label={c.label} />
+            ))}
+          </View>
+        )}
+        <Pressable
+          onPress={() => runStep(e, step)}
+          disabled={busy}
+          style={({ pressed }) => [styles.stepButton, filled ? styles.stepFilled : styles.stepOutline, pressed && { opacity: 0.85 }]}
+          accessibilityRole="button"
+          accessibilityLabel={`${label} · ${guestNameOf(e)}`}
+        >
+          {step.kind === 'checkIn' || step.kind === 'checkOut' ? (
+            <Ionicons name={kind === 'arrival' ? 'log-in-outline' : 'log-out-outline'} size={18} color={filled ? colors.onPrimary : colors.ink} />
+          ) : null}
+          <Text style={[styles.stepText, filled ? { color: colors.onPrimary } : { color: colors.ink }]}>{busy ? '…' : label}</Text>
+        </Pressable>
+        {(detailsMissing || showPay) && (
+          <View style={styles.links}>
+            {detailsMissing && e.checkInId && has('CHECKINS') ? (
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: '/host/desk/register', params: { checkInId: e.checkInId!, name: guestNameOf(e), count: String(e.guestCount || 1) } })
+                }
+                style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+                accessibilityLabel={ds.registerAtDesk}
+              >
+                <Ionicons name="id-card-outline" size={15} color={colors.green700} />
+                <Text style={styles.pillText}>{ds.shortRegister}</Text>
+              </Pressable>
+            ) : null}
+            {detailsMissing && e.checkInToken ? (
+              <Pressable
+                onPress={() => copyMessage(e)}
+                style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+                accessibilityLabel={s.copyMessage}
+              >
+                <Ionicons name="copy-outline" size={15} color={colors.green700} />
+                <Text style={styles.pillText}>{ds.shortCopy}</Text>
+              </Pressable>
+            ) : null}
+            {showPay ? (
+              <Pressable
+                onPress={() => router.push({ pathname: '/host/desk/pay', params: { ...stayRef(e), name: guestNameOf(e) } })}
+                style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+                accessibilityLabel={ds.takePayment}
+              >
+                <Ionicons name="cash-outline" size={15} color={colors.green700} />
+                <Text style={styles.pillText}>{ds.shortPay}</Text>
+              </Pressable>
             ) : null}
           </View>
-        </View>
-
-        {done ? (
-          <Pressable onPress={() => act(e, action)} disabled={busy} hitSlop={8} style={styles.undo} accessibilityRole="button">
-            <Text style={styles.undoText}>{busy ? '…' : s.undo}</Text>
-          </Pressable>
-        ) : (
-          <Pressable
-            onPress={() => act(e, action)}
-            disabled={busy}
-            style={({ pressed }) => [styles.actionButton, pressed && { opacity: 0.85 }]}
-            accessibilityRole="button"
-          >
-            <Ionicons name={mode === 'arrival' ? 'log-in-outline' : 'log-out-outline'} size={16} color={colors.onPrimary} />
-            <Text style={styles.actionText}>{busy ? '…' : mode === 'arrival' ? s.markArrived : s.markLeft}</Text>
-          </Pressable>
         )}
-        </View>
-        {/* What else to do for this stay, under the whole row. */}
-        <View style={styles.links}>
-          {detailsMissing && e.checkInId && has('CHECKINS') ? (
-            <Pressable
-              onPress={() =>
-                router.push({ pathname: '/host/desk/register', params: { checkInId: e.checkInId!, name: guestNameOf(e), count: String(e.guestCount || 1) } })
-              }
-              style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
-              accessibilityRole="button"
-              accessibilityLabel={ds.registerAtDesk}
-            >
-              <Ionicons name="id-card-outline" size={15} color={colors.green700} />
-              <Text style={styles.pillText}>{ds.shortRegister}</Text>
-            </Pressable>
-          ) : null}
-          {detailsMissing && e.checkInToken ? (
-            <Pressable
-              onPress={() => copyMessage(e)}
-              style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
-              accessibilityRole="button"
-              accessibilityLabel={s.copyMessage}
-            >
-              <Ionicons name="copy-outline" size={15} color={colors.green700} />
-              <Text style={styles.pillText}>{ds.shortCopy}</Text>
-            </Pressable>
-          ) : null}
-          {has('REPORTS') ? (
-            <Pressable
-              onPress={() => router.push({ pathname: '/host/desk/pay', params: { ...stayRef(e), name: guestNameOf(e) } })}
-              style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
-              accessibilityRole="button"
-              accessibilityLabel={ds.takePayment}
-            >
-              <Ionicons name="cash-outline" size={15} color={colors.green700} />
-              <Text style={styles.pillText}>{ds.shortPay}</Text>
-            </Pressable>
-          ) : null}
-        </View>
       </View>
     );
   }
 
-  function renderSection(title: string, list: CalendarEvent[], mode: 'arrival' | 'departure', empty: string, count: string) {
+  /** Arrived / gone: when, and Undo. */
+  function renderDoneRow(e: CalendarEvent, kind: 'arrival' | 'departure') {
+    const doneAt = kind === 'arrival' ? e.checkedInAt : e.checkedOutAt;
+    const action: Action = kind === 'arrival' ? 'UNDO_CHECK_IN' : 'UNDO_CHECK_OUT';
+    const busy = busyId === `${e.id}:${action}`;
     return (
-      <View style={{ marginTop: spacing.lg }}>
-        <View style={styles.sectionHead}>
-          <Text style={typography.h3}>{title}</Text>
-          {list.length > 0 && <Text style={typography.caption}>{count}</Text>}
+      <View style={[styles.doneRow]}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[styles.name, { color: colors.inkMuted }]} numberOfLines={1}>
+            {guestNameOf(e)}
+          </Text>
+          <Text style={styles.meta} numberOfLines={1}>
+            {doneAt ? (kind === 'arrival' ? s.arrivedAt(time(doneAt)) : s.leftAt(time(doneAt))) : ''}
+            {roomsLine(e) ? ` · ${roomsLine(e)}` : ''}
+          </Text>
         </View>
-        {/* One segment per stay: filled once done (arrived / checked out). */}
-        {list.length > 0 && (
-          <View style={styles.progress} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            {list.map((e) => (
-              <View key={e.id} style={[styles.progressSeg, (mode === 'arrival' ? e.checkedInAt : e.checkedOutAt) && styles.progressDone]} />
-            ))}
-          </View>
-        )}
-        {list.length === 0 ? (
-          <View style={styles.emptyLine}>
-            <Text style={typography.bodyMuted}>{empty}</Text>
-          </View>
-        ) : (
+        <Pressable onPress={() => act(e, action)} disabled={busy} hitSlop={8} style={styles.undo} accessibilityRole="button">
+          <Text style={styles.undoText}>{busy ? '…' : s.undo}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  function groupLabel(g: ArrivalGroup | 'owes' | 'late' | 'ready' | 'unknown', kind: 'arrival' | 'departure') {
+    if (kind === 'arrival') return { late: ds.groupLate, soon: ds.groupSoon, later: ds.groupLater, noTime: ds.groupNoTime }[g as ArrivalGroup];
+    return { owes: ds.groupOwes, late: ds.groupLateOut, ready: ds.groupReady, unknown: ds.groupUnknown }[g as 'owes' | 'late' | 'ready' | 'unknown'];
+  }
+
+  function renderGroupHead(label: string, count: number, alarm: boolean) {
+    return (
+      <View style={styles.groupHead}>
+        <Text style={[styles.groupLabel, alarm && { color: colors.dangerStrong }]}>{label}</Text>
+        <Text style={styles.groupCount}>{count}</Text>
+      </View>
+    );
+  }
+
+  function renderDoneToggle(list: CalendarEvent[], kind: 'arrival' | 'departure') {
+    if (!list.length) return null;
+    return (
+      <>
+        <Pressable onPress={() => setShowDone((v) => !v)} style={styles.doneToggle} accessibilityRole="button">
+          <Text style={styles.doneToggleText}>{showDone ? ds.hideDone : kind === 'arrival' ? ds.showIn(list.length) : ds.showOut(list.length)}</Text>
+        </Pressable>
+        {showDone && (
           <View style={styles.list}>
             {list.map((e, i) => (
               <View key={e.id} style={i > 0 && styles.divider}>
-                {renderStayRow(e, mode)}
+                {renderDoneRow(e, kind)}
               </View>
             ))}
           </View>
         )}
-      </View>
+      </>
+    );
+  }
+
+  function renderArrivals() {
+    const firstReady = inView.groups.flatMap((x) => x.rows).find((r) => nextArrivalStep(r.bed, r.due, canPay).kind === 'checkIn')?.e.id;
+    if (!arrivals.length) return <Text style={[typography.bodyMuted, styles.emptyText]}>{s.noArrivals}</Text>;
+    return (
+      <>
+        <Text style={styles.prepLine}>
+          {[ds.sumReady(inView.ready), inView.making ? ds.sumMaking(inView.making) : null, dues && inView.toTake > 0 ? ds.sumToTake(money(inView.toTake)) : null]
+            .filter(Boolean)
+            .join(' · ')}
+        </Text>
+        {inView.open === 0 && <Text style={[typography.bodyMuted, styles.emptyText]}>{ds.allIn}</Text>}
+        {inView.groups.map(({ g, rows }) => (
+          <View key={g}>
+            {renderGroupHead(groupLabel(g, 'arrival'), rows.length, g === 'late')}
+            <View style={styles.list}>
+              {rows.map((r, i) => (
+                <View key={r.e.id} style={i > 0 && styles.divider}>
+                  {renderOpenRow(r.e, 'arrival', { bed: r.bed, due: r.due, late: g === 'late', primary: r.e.id === firstReady })}
+                </View>
+              ))}
+            </View>
+          </View>
+        ))}
+        {renderDoneToggle(inView.done, 'arrival')}
+      </>
+    );
+  }
+
+  function renderDepartures() {
+    const hasBulk = outView.groups.some((x) => x.g === 'ready');
+    const firstOut = hasBulk ? undefined : outView.groups.flatMap((x) => x.rows).find((r) => nextDepartureStep(r.due, canPay).kind === 'checkOut')?.e.id;
+    if (!departures.length) return <Text style={[typography.bodyMuted, styles.emptyText]}>{s.noDepartures}</Text>;
+    return (
+      <>
+        {(dues && outView.owed > 0) || outView.late > 0 ? (
+          <Text style={styles.prepLine}>
+            {[dues && outView.owed > 0 ? ds.sumOwed(money(outView.owed)) : null, outView.late ? ds.sumLateOut(outView.late) : null].filter(Boolean).join(' · ')}
+          </Text>
+        ) : null}
+        {outView.open === 0 && <Text style={[typography.bodyMuted, styles.emptyText]}>{ds.allOut}</Text>}
+        {outView.groups.map(({ g, rows }) => {
+          if (g !== 'ready') {
+            return (
+              <View key={g}>
+                {renderGroupHead(groupLabel(g, 'departure'), rows.length, g === 'owes')}
+                <View style={styles.list}>
+                  {rows.map((r, i) => (
+                    <View key={r.e.id} style={i > 0 && styles.divider}>
+                      {renderOpenRow(r.e, 'departure', { due: r.due, primary: r.e.id === firstOut })}
+                    </View>
+                  ))}
+                </View>
+              </View>
+            );
+          }
+          // Paid and nothing to settle: ticked, checked out together.
+          const chosen = rows.filter((r) => !unticked.has(stayKey(r.e))).map((r) => r.e);
+          return (
+            <View key={g}>
+              {renderGroupHead(groupLabel(g, 'departure'), rows.length, false)}
+              <View style={styles.list}>
+                {rows.map((r, i) => {
+                  const key = stayKey(r.e);
+                  const on = !unticked.has(key);
+                  return (
+                    <Pressable
+                      key={r.e.id}
+                      onPress={() =>
+                        setUnticked((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(key)) next.delete(key);
+                          else next.add(key);
+                          return next;
+                        })
+                      }
+                      style={[styles.pickRow, i > 0 && styles.divider]}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: on }}
+                      accessibilityLabel={ds.selectGuest(guestNameOf(r.e))}
+                    >
+                      <Ionicons name={on ? 'checkbox' : 'square-outline'} size={22} color={on ? colors.primary : colors.inkMuted} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.pickName} numberOfLines={1}>
+                          {guestNameOf(r.e)}
+                        </Text>
+                        {roomsLine(r.e) ? (
+                          <Text style={styles.meta} numberOfLines={1}>
+                            {roomsLine(r.e)}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+                <View style={[styles.bulkBar, styles.divider]}>
+                  <Text style={styles.bulkHint}>{ds.readyHint}</Text>
+                  <Pressable
+                    onPress={() => confirmCheckOutAll(chosen)}
+                    disabled={!chosen.length || bulkBusy}
+                    style={({ pressed }) => [styles.stepButton, styles.stepFilled, (!chosen.length || bulkBusy) && { opacity: 0.5 }, pressed && { opacity: 0.85 }]}
+                    accessibilityRole="button"
+                  >
+                    <Ionicons name="log-out-outline" size={18} color={colors.onPrimary} />
+                    <Text style={[styles.stepText, { color: colors.onPrimary }]}>{bulkBusy ? '…' : chosen.length ? ds.checkOutAll(chosen.length) : ds.checkOutNone}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          );
+        })}
+        {renderDoneToggle(outView.done, 'departure')}
+      </>
     );
   }
 
@@ -355,22 +638,30 @@ export default function DeskScreen() {
             <SkeletonListItem />
           </View>
         ) : (
-          <>
-            {renderSection(
-              s.arrivingToday,
-              arrivals,
-              'arrival',
-              s.noArrivals,
-              s.arrivedCount(arrivals.filter((e) => e.checkedInAt).length, arrivals.length),
-            )}
-            {renderSection(
-              s.leavingToday,
-              departures,
-              'departure',
-              s.noDepartures,
-              s.leftCount(departures.filter((e) => e.checkedOutAt).length, departures.length),
-            )}
-          </>
+          <View style={{ marginTop: spacing.lg }}>
+            <View style={styles.switcher} accessibilityRole="tablist">
+              {(['in', 'out'] as const).map((m) => {
+                const on = (mode ?? 'in') === m;
+                return (
+                  <Pressable
+                    key={m}
+                    onPress={() => {
+                      setMode(m);
+                      setShowDone(false);
+                    }}
+                    style={[styles.switchTab, on && styles.switchTabOn]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: on }}
+                  >
+                    <Text style={[styles.switchText, on && styles.switchTextOn]} numberOfLines={1}>
+                      {m === 'in' ? ds.tabIn(inView.open) : ds.tabOut(outView.open)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {(mode ?? 'in') === 'in' ? renderArrivals() : renderDepartures()}
+          </View>
         )}
       </ScrollView>
     </Screen>
@@ -428,6 +719,29 @@ const styles = StyleSheet.create({
   },
   actionText: { fontSize: 14, fontWeight: '600', color: colors.onPrimary },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
+  rowTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm },
+  time: { fontFamily: fonts.mono, fontSize: 13, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  stepButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, paddingHorizontal: 14, borderRadius: radius.sm, marginTop: spacing.sm },
+  stepFilled: { backgroundColor: colors.primary },
+  stepOutline: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.lineStrong },
+  stepText: { fontSize: 15, fontWeight: '600' },
+  doneRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: 10, backgroundColor: colors.surface2 },
+  groupHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: spacing.md, marginBottom: 6, paddingHorizontal: 2 },
+  groupLabel: { fontSize: 13, fontWeight: '600', color: colors.ink },
+  groupCount: { fontSize: 12, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  prepLine: { fontSize: 13, lineHeight: 18, color: colors.inkMuted, marginTop: spacing.sm },
+  emptyText: { marginTop: spacing.md },
+  doneToggle: { minHeight: 44, justifyContent: 'center', marginTop: spacing.sm },
+  doneToggleText: { fontSize: 14, fontWeight: '600', color: colors.green700 },
+  switcher: { flexDirection: 'row', gap: 3, padding: 3, borderRadius: radius.md, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border },
+  switchTab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm, paddingHorizontal: 6 },
+  switchTabOn: { backgroundColor: colors.white },
+  switchText: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
+  switchTextOn: { fontWeight: '600', color: colors.ink },
+  pickRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: 8 },
+  pickName: { fontSize: 15, fontWeight: '500', color: colors.ink },
+  bulkBar: { padding: spacing.md, gap: 4 },
+  bulkHint: { fontSize: 12, lineHeight: 16, color: colors.inkMuted },
   undoText: { fontSize: 14, fontWeight: '500', color: colors.inkMuted },
 });
 
@@ -447,3 +761,28 @@ function SummaryTile({ value, label, divider, warn, onPress }: { value: string; 
     </Pressable>
   );
 }
+
+type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'plain';
+
+/** A status word with its colour dot (never colour alone). */
+function StatusChip({ tone, label }: { tone: Tone; label: string }) {
+  const look = {
+    ok: { bg: colors.successBg, fg: colors.success, dot: colors.success },
+    warn: { bg: colors.warningBg, fg: colors.ink, dot: colors.warning },
+    bad: { bg: colors.dangerBg, fg: colors.dangerStrong, dot: colors.danger },
+    info: { bg: colors.infoBg, fg: colors.info, dot: colors.info },
+    plain: { bg: colors.surface2, fg: colors.inkMuted, dot: colors.inkMuted },
+  }[tone];
+  return (
+    <View style={[chipStyles.chip, { backgroundColor: look.bg }]}>
+      <View style={[chipStyles.dot, { backgroundColor: look.dot }]} />
+      <Text style={[chipStyles.text, { color: look.fg }]}>{label}</Text>
+    </View>
+  );
+}
+
+const chipStyles = StyleSheet.create({
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.sm },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  text: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
+});
