@@ -7,6 +7,7 @@ import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useMessagesStrings } from '@/lib/i18n/messages-strings';
 import { useHostelStrings } from '@/lib/i18n/hostel-strings';
+import { useNavStrings } from '@/lib/i18n/nav-strings';
 
 export default function HostTabsLayout() {
   const { t, lang } = useLanguage();
@@ -23,6 +24,7 @@ export default function HostTabsLayout() {
   const { canMessages, unreadThreads, businessType } = usePlanConsole();
   const ms = useMessagesStrings();
   const hs = useHostelStrings();
+  const ns = useNavStrings();
   // Hostels and guesthouses run on the desk: Desk and Rooms replace Home and
   // Properties (one property, rooms inside it). Expenses sits in More, as on Pro.
   const isHostel = businessType === 'HOSTEL';
@@ -33,7 +35,7 @@ export default function HostTabsLayout() {
       key="dashboard"
       name="dashboard"
       options={{
-        title: t.tabsHost.home,
+        title: ns.tabToday,
         // Hostels start on Desk; a co-host without Calendar access has no Desk and keeps Home.
         href: isHostel && canCalendar ? null : undefined,
         tabBarIcon: ({ focused, size }) => <TabIcon name="home-outline" focused={focused} size={size} />,
@@ -98,20 +100,13 @@ export default function HostTabsLayout() {
           tabBarIcon: ({ focused, size }) => <TabIcon name={isHostel ? 'bed-outline' : 'calendar-outline'} focused={focused} size={size} />,
         }}
       />
+      {/* Opened to set places up, then hardly again: it lives in More (Your places) and Home's list. */}
       <Tabs.Screen
         name="properties"
         options={{
           title: t.tabsHost.properties,
-          href: canCalendar && !isHostel ? undefined : null,
+          href: null,
           tabBarIcon: ({ focused, size }) => <TabIcon name="business-outline" focused={focused} size={size} />,
-        }}
-      />
-      <Tabs.Screen
-        name="expenses"
-        options={{
-          title: t.tabsHost.expenses,
-          href: canExpenses && !canMessages && !isHostel ? undefined : null,
-          tabBarIcon: ({ focused, size }) => <TabIcon name="receipt-outline" focused={focused} size={size} />,
         }}
       />
       <Tabs.Screen
@@ -122,6 +117,23 @@ export default function HostTabsLayout() {
           tabBarBadge: unreadThreads > 0 ? unreadThreads : undefined,
           tabBarBadgeStyle: { backgroundColor: colors.accent, color: colors.green950, fontSize: 10, fontFamily: fonts.latin[600] },
           tabBarIcon: ({ focused, size }) => <TabIcon name="chatbubbles-outline" focused={focused} size={size} />,
+        }}
+      />
+      {/* Apartment hosts: check-in links are daily work, so a tab (hostels reach them from the Desk and More). */}
+      <Tabs.Screen
+        name="guests"
+        options={{
+          title: t.guestsList.title,
+          href: !isHostel && has('CHECKINS') ? undefined : null,
+          tabBarIcon: ({ focused, size }) => <TabIcon name="people-outline" focused={focused} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="expenses"
+        options={{
+          title: t.tabsHost.expenses,
+          href: canExpenses && !canMessages && !isHostel ? undefined : null,
+          tabBarIcon: ({ focused, size }) => <TabIcon name="receipt-outline" focused={focused} size={size} />,
         }}
       />
       <Tabs.Screen

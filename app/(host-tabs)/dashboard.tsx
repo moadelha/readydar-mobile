@@ -1,4 +1,3 @@
-import { useProStrings } from '@/lib/i18n/pro-strings';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Modal, Switch } from 'react-native';
 import { Text } from '@/components/text';
@@ -35,7 +34,7 @@ import {
   UPCOMING_CHECKIN_WINDOW_MS,
 } from '@/lib/status';
 import { stayLabel } from '@/lib/checkin-groups';
-import { todayIso, addDaysIso, dateLocale } from '@/lib/calendar-visuals';
+import { todayIso, addDaysIso, dateLocale, eventGuestName } from '@/lib/calendar-visuals';
 import { addDismissed, clearDismissed, pruneDismissed } from '@/lib/dismissed';
 import { readHomeCache, writeHomeCache } from '@/lib/home-cache';
 import {
@@ -63,6 +62,11 @@ import { formatClock } from '@/lib/dates';
 import { useCheckoutStrings } from '@/lib/i18n/checkout-strings';
 import { useCheckinStatusStrings } from '@/lib/i18n/checkin-status-strings';
 import type { Lang } from '@/lib/i18n/language-context';
+import { AddButton, AddSheet } from '@/components/add-sheet';
+import { useBlockStrings } from '@/lib/i18n/block-strings';
+import { useNavStrings } from '@/lib/i18n/nav-strings';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { deliveryOf, needsHost, isComingUp, type SharedMap } from '@/lib/checkin-links';
 
 /**
  * How many rows each section shows before the rest go behind "View all".
@@ -240,8 +244,9 @@ function HostDashboardScreen() {
   const insets = useSafeAreaInsets();
   const { has, isManager } = useHostAccess();
   const canCheckins = has('CHECKINS');
-  const xs = useProStrings().expense;
-  const { isPro } = usePlanConsole();
+  const { isPro, businessType } = usePlanConsole();
+  /** The Guests tab (apartment hosts) or the same screen pushed (a hostel co-host on Home). */
+  const guestsHref = businessType === 'HOSTEL' ? '/host/guests' : '/guests';
   const cs = useCheckinStatusStrings();
 
   const [overview, setOverview] = useState<PropertyStatusItem[]>([]);
@@ -301,6 +306,22 @@ function HostDashboardScreen() {
   const [allCheckIns, setAllCheckIns] = useState<AllCheckIn[]>([]);
   const [seenIds, setSeenIds] = useState<string[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const ns = useNavStrings();
+  /** Check-ins: today's arrivals or tomorrow's, the same switch as checkouts. */
+  const [checkinDay, setCheckinDay] = useState<'today' | 'tomorrow'>('today');
+  /** Links the host shared by hand on this phone (WhatsApp, copy): written by the Guests screen. */
+  const [sharedLinks, setSharedLinks] = useState<SharedMap>({});
+  const sharedKey = session ? `checkin-shared:${session.user.id}` : null;
+  useFocusEffect(
+    useCallback(() => {
+      if (!sharedKey) return;
+      AsyncStorage.getItem(sharedKey)
+        .then((raw) => setSharedLinks(raw ? JSON.parse(raw) : {}))
+        .catch(() => {});
+    }, [sharedKey]),
+  );
+  const bs = useBlockStrings();
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -487,8 +508,55 @@ function HostDashboardScreen() {
   const hiddenCount = dismissedIds.filter(
     (id) => pendingCheckIns.some((c) => c.id === id) || (isPro && allCheckIns.some((c) => c.id === id && c.status === 'SUBMITTED')),
   ).length;
-  const filledCount = arrivals.filter((a) => a.state === 'filled').length;
-  const needsYouCount = arrivals.filter((a) => a.state === 'failed' || a.state === 'notSent').length;
+  /**
+   * Check-ins for the switch: everyone arriving that day, from the calendar,
+   * so it agrees with "Arriving today" at the top. A guest with a check-in
+   * link shows as that link (with its status and actions); a stay without
+   * one shows plainly. A guest due earlier who never filled the link stays
+   * under Today. Light lists filled links here too (it doesn't above).
+   */
+  const dayCheckIns = useMemo(() => {
+    const filledLight: Arrival[] = isPro
+      ? []
+      : allCheckIns
+          .filter((c) => c.status === 'SUBMITTED' && !dismissedIds.includes(c.id) && daysAway(c.expectedCheckIn) >= 0 && daysAway(c.expectedCheckIn) <= 1)
+          .map((c) => ({ c, state: 'filled' as const }));
+    const linked = [...arrivals, ...filledLight];
+    const everyLink = [...pendingCheckIns, ...allCheckIns];
+    const build = (offset: 0 | 1, events: CalendarEvent[]) => {
+      const day = addDaysIso(todayIso(), offset);
+      const links = linked.filter((a) => (offset === 0 ? daysAway(a.c.expectedCheckIn) <= 0 : daysAway(a.c.expectedCheckIn) === 1));
+      const seen = new Set<string>();
+      const plain = events.filter((ev) => {
+        if (ev.kind !== 'GUEST_STAY' || ev.isBlocked || ev.date.slice(0, 10) !== day || seen.has(ev.id)) return false;
+        seen.add(ev.id);
+        return !everyLink.some((l) => l.propertyId === ev.propertyId && daysAway(l.expectedCheckIn) === offset);
+      });
+      return { links, plain, count: links.length + plain.length };
+    };
+    const today = build(0, todayEvents);
+    const tomorrow = build(1, tomorrowEvents);
+    const later = arrivals.filter((a) => daysAway(a.c.expectedCheckIn) >= 2).length;
+    return { today, tomorrow, later };
+  }, [isPro, allCheckIns, dismissedIds, arrivals, pendingCheckIns, todayEvents, tomorrowEvents]);
+  const shownDay = checkinDay === 'today' ? dayCheckIns.today : dayCheckIns.tomorrow;
+  const shownLinks = shownDay.links.slice(0, CHECKIN_LIMIT + 1);
+  const shownPlain = shownDay.plain.slice(0, Math.max(0, CHECKIN_LIMIT + 1 - shownLinks.length));
+  const hiddenDayCount = shownDay.count - shownLinks.length - shownPlain.length;
+  /**
+   * Where every check-in link stands, same rules as the Guests screen's
+   * Waiting and Filled tabs, so the numbers match once tapped through.
+   */
+  const linkSummary = useMemo(() => {
+    let sent = 0;
+    let notSent = 0;
+    for (const c of pendingCheckIns) {
+      if (needsHost(deliveryOf(c as never, sharedLinks))) notSent++;
+      else sent++;
+    }
+    const filled = allCheckIns.filter((c) => c.status === 'SUBMITTED' && isComingUp(c)).length;
+    return { filled, sent, notSent, total: filled + sent + notSent };
+  }, [pendingCheckIns, allCheckIns, sharedLinks]);
 
   /**
    * Guests checking out tomorrow, with same-day-turnover detection.
@@ -545,7 +613,7 @@ function HostDashboardScreen() {
     // When they leave first (the late time when there is one), then what makes it tight.
     const late = item.event.lateCheckOutRequested;
     const out = late && item.event.lateCheckOutTime ? formatClock(item.event.lateCheckOutTime, lang) : checkOutTimeLabel(property, lang);
-    tags.push({ label: out ? co.outAt(out) : t.dashboardHost.checkoutTag, tone: late ? 'accent' : 'primary', icon: 'log-out-outline' });
+    tags.push({ label: out ? co.outAt(out) : t.dashboardHost.checkoutTag, tone: 'accent', icon: 'log-out-outline' });
     if (item.turnover) {
       const early = !!item.incomingEvent?.earlyCheckInRequested && !!item.incomingEvent.earlyCheckInTime;
       const inn = early ? formatClock(item.incomingEvent!.earlyCheckInTime!, lang) : checkInTimeLabel(property, lang);
@@ -570,6 +638,25 @@ function HostDashboardScreen() {
     ).size;
   }, [todayEvents]);
   const needsCleaningCount = useMemo(() => overview.filter((o) => o.status === 'NEEDS_CLEANING').length, [overview]);
+
+  /**
+   * What today means for one apartment, after its status: who arrives
+   * (when it's free or being made ready) or when the guest inside leaves.
+   */
+  const dayLineOf = (item: PropertyStatusItem): string | null => {
+    const today = todayIso();
+    const tomorrow = addDaysIso(today, 1);
+    const stays = todayEvents.filter((ev) => ev.kind === 'GUEST_STAY' && !ev.isBlocked && ev.propertyId === item.property.id);
+    const arriving = stays.find((ev) => ev.date.slice(0, 10) === today);
+    if (arriving && item.status !== 'OCCUPIED') {
+      const name = eventGuestName(arriving)?.split(' ')[0] ?? ns.aGuest;
+      return ns.arrivesAt(name, checkInTimeLabel(item.property, lang));
+    }
+    const inside = stays.find((ev) => ev.date.slice(0, 10) <= today && ev.endDate.slice(0, 10) > today) ?? arriving;
+    if (!inside) return null;
+    const out = inside.endDate.slice(0, 10);
+    return out === today ? ns.leavesToday : out === tomorrow ? ns.leavesTomorrow : null;
+  };
 
   const filteredAll = useMemo(
     () => (allFilter === 'ALL' ? overview : overview.filter((o) => o.status === allFilter)),
@@ -877,11 +964,12 @@ function HostDashboardScreen() {
               <Text style={typography.h1}>
                 {session?.user.firstName ? t.dashboardHost.greeting(session.user.firstName) : t.dashboardHost.greetingFallback}
               </Text>
-              <Text style={[typography.bodyMuted, { marginTop: 2 }]}>
-                {t.dashboardHost.subtitle}
-              </Text>
             </View>
-            <NotificationBell count={unread} onPress={() => setNotifOpen(true)} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+              {/* One + for everything a host makes (link, outside booking, block, prices, expense). */}
+              {(canCheckins || has('CALENDAR') || has('EXPENSES')) && <AddButton onPress={() => setAddOpen(true)} label={bs.addTitle} />}
+              <NotificationBell count={unread} onPress={() => setNotifOpen(true)} />
+            </View>
           </View>
         </Reveal>
 
@@ -921,31 +1009,6 @@ function HostDashboardScreen() {
                   </Pressable>
                 ))}
               </View>
-              {/* The two things a host adds most: a guest's check-in link, and an expense. */}
-              {(canCheckins || has('EXPENSES')) && (
-                <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-                  {canCheckins && (
-                    <Pressable
-                      style={({ pressed }) => [styles.quickAction, { flex: 1 }, pressed && styles.quickActionPressed]}
-                      onPress={() => router.push('/host/checkin/new')}
-                      accessibilityRole="button"
-                    >
-                      <Ionicons name="key-outline" size={18} color={colors.green700} />
-                      <Text style={[styles.quickActionLabel, { flex: 1 }]} numberOfLines={2}>{t.dashboardHost.quickGuestCheckIn}</Text>
-                    </Pressable>
-                  )}
-                  {has('EXPENSES') && (
-                    <Pressable
-                      style={({ pressed }) => [styles.quickAction, { flex: 1 }, pressed && styles.quickActionPressed]}
-                      onPress={() => router.push('/host/expense/new')}
-                      accessibilityRole="button"
-                    >
-                      <Ionicons name="receipt-outline" size={18} color={colors.green700} />
-                      <Text style={[styles.quickActionLabel, { flex: 1 }]} numberOfLines={2}>{xs.title}</Text>
-                    </Pressable>
-                  )}
-                </View>
-              )}
             </Reveal>
 
             {/* Airbnb requests waiting for an answer (Pro): pre-approve an inquiry right here. */}
@@ -954,100 +1017,179 @@ function HostDashboardScreen() {
             {/* ---------------------------------------------------------- */}
             {/* Next check-ins                                              */}
             {/* ---------------------------------------------------------- */}
-            <Reveal delay={80}>
-              <SectionHeader
-                icon="calendar-outline"
-                title={t.dashboardHost.nextCheckIns}
-                subtitle={
-                  isPro && arrivals.length > 0
-                    ? `${cs.filledOf(filledCount, arrivals.length)}${needsYouCount > 0 ? ` · ${cs.needsYou(needsYouCount)}` : ''}`
-                    : t.dashboardHost.nextCheckInsSubtitle
-                }
-                actionLabel={pendingCheckIns.length > 0 && canCheckins ? t.dashboardHost.viewAll : undefined}
-                onAction={() => router.push('/host/guests')}
-              />
-            </Reveal>
-
-            {arrivals.length === 0 ? (
-              // One quiet line, not a tall empty card: on a calm day the two
-              // empty sections used to push the apartments off the screen.
-              <View style={styles.emptyLine}>
-                <Ionicons name="key-outline" size={16} color={colors.inkFaint} />
-                <Text style={styles.emptyLineText}>
-                  {pendingCheckIns.length > 0 ? t.dashboardHost.noArrivalsSoon : t.dashboardHost.noGuestsWaiting}
-                </Text>
-              </View>
-            ) : (
-              arrivals.slice(0, CHECKIN_LIMIT).map(({ c, state }, index) => {
-                const property = propertyById[c.propertyId];
-                const time = checkInTimeLabel(property, lang);
-                // Light keeps today's "link ready" line; Pro says where the link stands.
-                const linkMeta = !isPro
-                  ? { icon: 'link-outline' as const, label: t.dashboardHost.checkInLinkReady, tone: 'primary' as const }
-                  : state === 'filled'
-                    ? { icon: 'checkmark-circle-outline' as const, label: cs.filled(idCount(c)), tone: 'success' as const }
-                    : state === 'sent'
-                      ? { icon: 'chatbubble-ellipses-outline' as const, label: c.checkInReminderSentAt ? cs.remindedWaiting : cs.sentWaiting, tone: 'accent' as const }
-                      : state === 'willSend'
-                        ? { icon: 'time-outline' as const, label: cs.willSend, tone: 'neutral' as const }
-                      : state === 'failed'
-                        ? { icon: 'alert-circle-outline' as const, label: cs.sendFailed, tone: 'danger' as const }
-                        : { icon: 'link-outline' as const, label: cs.notSent, tone: 'neutral' as const };
-                const openFilled = () => router.push({ pathname: '/host/checkin/[id]', params: { id: c.id, propertyId: c.propertyId } });
-                return (
-                  <Reveal key={c.id} delay={100 + index * 30}>
-                    <PropertyRow
-                      photoUrl={propertyCoverUrl(property, 160)}
-                      topBadge={arrivalBadge(c.expectedCheckIn, t, lang)}
-                      title={guestLabel(c, t)}
-                      subtitle={`${c.property.name}${locationLine(t, property) ? ` · ${locationLine(t, property)}` : ''}`}
-                      meta={[
-                        { icon: 'people-outline', label: t.common.guestsCount(c.guestCount || 1) },
-                        ...(time ? [{ icon: 'time-outline' as const, label: t.dashboardHost.checkInAt(time) }] : []),
-                        linkMeta,
-                      ]}
-                      onPress={() => (state === 'filled' ? openFilled() : setOpenCheckIn(c as PendingCheckIn))}
-                      onDismiss={() => handleDismissCheckIn(c)}
-                      showChevron={false}
-                      right={
-                        state === 'filled' ? (
-                          <Pressable style={styles.viewButton} onPress={openFilled} accessibilityRole="button">
-                            <Ionicons name="eye-outline" size={14} color={colors.ink} />
-                            <Text style={styles.viewButtonText}>{cs.view}</Text>
-                          </Pressable>
-                        ) : state === 'sent' ? undefined : (
-                        <View style={styles.linkActions}>
-                          <Pressable style={styles.linkButton} onPress={() => handleCopyCheckInLink(c as PendingCheckIn)}>
-                            <Ionicons
-                              name={copiedId === c.id ? 'checkmark' : 'link-outline'}
-                              size={13}
-                              color={colors.onPrimary}
-                            />
-                            <Text style={styles.linkButtonText}>{copiedId === c.id ? t.dashboardHost.copied : t.dashboardHost.copyLink}</Text>
-                          </Pressable>
-                          <Pressable
-                            style={styles.shareButton}
-                            accessibilityRole="button"
-                            accessibilityLabel="WhatsApp"
-                            disabled={busyId === c.id}
-                            onPress={() => handleShareCheckInLink(c as PendingCheckIn)}
-                          >
-                            <Ionicons name="logo-whatsapp" size={15} color={colors.primary} />
-                          </Pressable>
+            {/* ---------------------------------------------------------- */}
+            {/* Check-in links: where they all stand, one tap to Guests     */}
+            {/* ---------------------------------------------------------- */}
+            {canCheckins && linkSummary.total > 0 && (
+              <Reveal delay={60}>
+                <Pressable
+                  onPress={() => router.push(guestsHref as any)}
+                  style={({ pressed }) => [styles.linksCard, pressed && styles.quickActionPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${ns.linksTitle}: ${linkSummary.filled} ${ns.linksFilled}, ${linkSummary.sent} ${ns.linksSent}, ${linkSummary.notSent} ${ns.linksNotSent}`}
+                >
+                  <View style={styles.linksHead}>
+                    <Ionicons name="link-outline" size={16} color={colors.inkMuted} />
+                    <Text style={styles.linksTitle}>{ns.linksTitle}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
+                  </View>
+                  <View style={styles.linksRow}>
+                    {[
+                      { key: 'filled', n: linkSummary.filled, label: ns.linksFilled, icon: 'checkmark-circle' as const, color: colors.success },
+                      { key: 'sent', n: linkSummary.sent, label: ns.linksSent, icon: 'time-outline' as const, color: colors.warning },
+                      { key: 'notSent', n: linkSummary.notSent, label: ns.linksNotSent, icon: 'alert-circle-outline' as const, color: colors.danger },
+                    ].map((x, i) => (
+                      <View key={x.key} style={[styles.linksCell, i > 0 && styles.statDivider]}>
+                        <View style={styles.linksNum}>
+                          <Ionicons name={x.icon} size={15} color={x.n > 0 ? x.color : colors.inkFaint} />
+                          <Text style={[styles.linksValue, x.n === 0 && { color: colors.inkFaint }]}>{x.n}</Text>
                         </View>
-                        )
-                      }
-                    />
-                  </Reveal>
-                );
-              })
+                        <Text style={styles.statLabel} numberOfLines={2}>
+                          {x.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                </Pressable>
+              </Reveal>
             )}
 
-            {arrivals.length > CHECKIN_LIMIT && (
-              <Pressable style={styles.moreRow} onPress={() => router.push('/host/guests')}>
-                <Text style={styles.moreText}>
-                  {t.dashboardHost.moreArrivingSoon(arrivals.length - CHECKIN_LIMIT)}
-                </Text>
+            {/* ---------------------------------------------------------- */}
+            {/* Check-ins: today or tomorrow (green arrow in; checkouts     */}
+            {/* below use the amber arrow out)                              */}
+            {/* ---------------------------------------------------------- */}
+            <Reveal delay={80}>
+              <SectionHeader
+                icon="log-in-outline"
+                title={checkinDay === 'today' ? ns.checkinsToday : ns.checkinsTomorrow}
+                actionLabel={canCheckins && linkSummary.total > 0 ? t.dashboardHost.viewAll : undefined}
+                onAction={() => router.push(guestsHref as any)}
+              />
+              <View style={styles.dayToggle} accessibilityRole="tablist">
+                {(['today', 'tomorrow'] as const).map((d) => {
+                  const on = checkinDay === d;
+                  const n = (d === 'today' ? dayCheckIns.today : dayCheckIns.tomorrow).count;
+                  return (
+                    <Pressable
+                      key={d}
+                      onPress={() => setCheckinDay(d)}
+                      style={[styles.dayToggleItem, on && styles.dayToggleItemOn]}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <View style={styles.dayToggleInner}>
+                        <Ionicons name="log-in-outline" size={15} color={on ? colors.success : colors.inkFaint} style={rtlFlip} />
+                        <Text style={[styles.dayToggleText, on && styles.dayToggleTextOn]}>
+                          {(d === 'today' ? t.relativeDate.today : t.relativeDate.tomorrow) + ` · ${n}`}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </Reveal>
+
+            {shownDay.count === 0 ? (
+              <View style={styles.emptyLine}>
+                <Ionicons name="log-in-outline" size={16} color={colors.inkFaint} style={rtlFlip} />
+                <Text style={styles.emptyLineText}>{checkinDay === 'today' ? ns.noCheckinsToday : ns.noCheckinsTomorrow}</Text>
+              </View>
+            ) : (
+              <>
+                {shownLinks.map(({ c, state }, index) => {
+                const property = propertyById[c.propertyId];
+                  const time = checkInTimeLabel(property, lang);
+                  // Light keeps today's "link ready" line; Pro says where the link stands.
+                  const linkMeta = !isPro && state !== 'filled'
+                    ? { icon: 'link-outline' as const, label: t.dashboardHost.checkInLinkReady, tone: 'primary' as const }
+                    : state === 'filled'
+                      ? { icon: 'checkmark-circle-outline' as const, label: cs.filled(idCount(c)), tone: 'success' as const }
+                      : state === 'sent'
+                        ? { icon: 'chatbubble-ellipses-outline' as const, label: c.checkInReminderSentAt ? cs.remindedWaiting : cs.sentWaiting, tone: 'accent' as const }
+                        : state === 'willSend'
+                          ? { icon: 'time-outline' as const, label: cs.willSend, tone: 'neutral' as const }
+                        : state === 'failed'
+                          ? { icon: 'alert-circle-outline' as const, label: cs.sendFailed, tone: 'danger' as const }
+                          : { icon: 'link-outline' as const, label: cs.notSent, tone: 'neutral' as const };
+                  const openFilled = () => router.push({ pathname: '/host/checkin/[id]', params: { id: c.id, propertyId: c.propertyId } });
+                  return (
+                    <Reveal key={c.id} delay={100 + index * 30}>
+                      <PropertyRow
+                        photoUrl={propertyCoverUrl(property, 160)}
+                        topBadge={arrivalBadge(c.expectedCheckIn, t, lang)}
+                        title={guestLabel(c, t)}
+                        subtitle={`${c.property.name}${locationLine(t, property) ? ` · ${locationLine(t, property)}` : ''}`}
+                        meta={[
+                          { icon: 'people-outline', label: t.common.guestsCount(c.guestCount || 1) },
+                          ...(time ? [{ icon: 'log-in-outline' as const, label: t.dashboardHost.checkInAt(time), tone: 'success' as const }] : []),
+                          linkMeta,
+                        ]}
+                        onPress={() => (state === 'filled' ? openFilled() : setOpenCheckIn(c as PendingCheckIn))}
+                        onDismiss={() => handleDismissCheckIn(c)}
+                        showChevron={false}
+                        right={
+                          state === 'filled' ? (
+                            <Pressable style={styles.viewButton} onPress={openFilled} accessibilityRole="button">
+                              <Ionicons name="eye-outline" size={14} color={colors.ink} />
+                              <Text style={styles.viewButtonText}>{cs.view}</Text>
+                            </Pressable>
+                          ) : state === 'sent' ? undefined : (
+                          <View style={styles.linkActions}>
+                            <Pressable style={styles.linkButton} onPress={() => handleCopyCheckInLink(c as PendingCheckIn)}>
+                              <Ionicons
+                                name={copiedId === c.id ? 'checkmark' : 'link-outline'}
+                                size={13}
+                                color={colors.onPrimary}
+                              />
+                              <Text style={styles.linkButtonText}>{copiedId === c.id ? t.dashboardHost.copied : t.dashboardHost.copyLink}</Text>
+                            </Pressable>
+                            <Pressable
+                              style={styles.shareButton}
+                              accessibilityRole="button"
+                              accessibilityLabel="WhatsApp"
+                              disabled={busyId === c.id}
+                              onPress={() => handleShareCheckInLink(c as PendingCheckIn)}
+                            >
+                              <Ionicons name="logo-whatsapp" size={15} color={colors.primary} />
+                            </Pressable>
+                          </View>
+                          )
+                        }
+                      />
+                    </Reveal>
+                  );
+                })}
+                {/* Stays without a check-in link: who and when; the calendar has the rest. */}
+                {shownPlain.map((ev, index) => {
+                  const property = propertyById[ev.propertyId];
+                  const time = checkInTimeLabel(property, lang);
+                  return (
+                    <Reveal key={ev.id} delay={100 + (shownLinks.length + index) * 30}>
+                      <PropertyRow
+                        photoUrl={propertyCoverUrl(property, 160)}
+                        title={eventGuestName(ev) ?? ev.propertyName}
+                        subtitle={`${ev.propertyName}${locationLine(t, property) ? ` · ${locationLine(t, property)}` : ''}`}
+                        meta={[
+                          ...(time ? [{ icon: 'log-in-outline' as const, label: t.dashboardHost.checkInAt(time), tone: 'success' as const }] : []),
+                          ...(canCheckins ? [{ icon: 'link-outline' as const, label: ns.noLink, tone: 'neutral' as const }] : []),
+                        ]}
+                        onPress={() => router.push('/calendar')}
+                      />
+                    </Reveal>
+                  );
+                })}
+              </>
+            )}
+
+            {hiddenDayCount > 0 && (
+              <Pressable style={styles.moreRow} onPress={() => router.push(shownDay.links.length > shownLinks.length ? (guestsHref as any) : '/calendar')}>
+                <Text style={styles.moreText}>{t.dashboardHost.moreArrivingSoon(hiddenDayCount)}</Text>
+                <Ionicons name="chevron-forward" size={15} color={colors.primary} style={rtlFlip} />
+              </Pressable>
+            )}
+            {checkinDay === 'tomorrow' && dayCheckIns.later > 0 && canCheckins && (
+              <Pressable style={styles.moreRow} onPress={() => router.push(guestsHref as any)}>
+                <Text style={styles.moreText}>{ns.laterArrivals(dayCheckIns.later)}</Text>
                 <Ionicons name="chevron-forward" size={15} color={colors.primary} style={rtlFlip} />
               </Pressable>
             )}
@@ -1075,8 +1217,7 @@ function HostDashboardScreen() {
             <Reveal delay={120}>
               <SectionHeader
                 icon="log-out-outline"
-                title={checkoutDay === 'today' ? t.dashboardHost.todayCheckouts : t.dashboardHost.tomorrowCheckouts}
-                subtitle={checkoutDay === 'today' ? t.dashboardHost.todayCheckoutsSubtitle : t.dashboardHost.tomorrowCheckoutsSubtitle}
+                title={checkoutDay === 'today' ? ns.leavingToday : ns.leavingTomorrow}
               />
               <View style={styles.dayToggle} accessibilityRole="tablist">
                 {(['today', 'tomorrow'] as const).map((d) => {
@@ -1091,6 +1232,7 @@ function HostDashboardScreen() {
                       accessibilityState={{ selected: on }}
                     >
                       <View style={styles.dayToggleInner}>
+                        <Ionicons name="log-out-outline" size={15} color={on ? colors.warning : colors.inkFaint} style={rtlFlip} />
                         <Text style={[styles.dayToggleText, on && styles.dayToggleTextOn]}>
                           {(d === 'today' ? t.relativeDate.today : t.relativeDate.tomorrow) + ` · ${n}`}
                         </Text>
@@ -1132,7 +1274,7 @@ function HostDashboardScreen() {
                   <PropertyRow
                     photoUrl={item.photoUrl}
                     title={item.propertyName}
-                    subtitle={item.location}
+                    subtitle={[eventGuestName(item.event), item.location].filter(Boolean).join(' · ')}
                     tags={checkoutTags(item)}
                     onPress={() => setOpenCheckout(item)}
                   />
@@ -1151,7 +1293,7 @@ function HostDashboardScreen() {
             {/* All apartments                                              */}
             {/* ---------------------------------------------------------- */}
             <Reveal delay={160} onLayout={(e) => { allApartmentsTop.current = e.nativeEvent.layout.y; }}>
-              <SectionHeader icon="business-outline" title={t.dashboardHost.allApartments} subtitle={t.dashboardHost.allApartmentsSubtitle} />
+              <SectionHeader icon="business-outline" title={ns.apartmentsToday} />
             </Reveal>
 
             <View style={styles.filterRow}>
@@ -1181,14 +1323,15 @@ function HostDashboardScreen() {
                     // left the name a third of the row and cut it to "Riad m…".
                     tags={[
                       {
-                        label: t.propertyStatus[item.status],
+                        label: [t.propertyStatus[item.status], dayLineOf(item)].filter(Boolean).join(' · '),
+                        // Staying green, to clean amber, ready blue, cleaning under way neutral.
                         tone:
-                          item.status === 'READY'
+                          item.status === 'OCCUPIED'
                             ? 'success'
                             : item.status === 'NEEDS_CLEANING'
                               ? 'accent'
-                              : item.status === 'IN_PROGRESS'
-                                ? 'primary'
+                              : item.status === 'READY'
+                                ? 'info'
                                 : 'neutral',
                       },
                     ]}
@@ -1228,6 +1371,7 @@ function HostDashboardScreen() {
       {/* ------------------------------------------------------------- */}
       {/* Notifications                                                  */}
       {/* ------------------------------------------------------------- */}
+      <AddSheet visible={addOpen} onClose={() => setAddOpen(false)} />
       <Modal visible={notifOpen} transparent animationType="fade" onRequestClose={() => setNotifOpen(false)}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setNotifOpen(false)}>
           <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
@@ -1746,6 +1890,13 @@ const styles = StyleSheet.create({
   statDivider: { borderStartWidth: 1, borderStartColor: colors.border },
   statValue: { ...typography.number, fontSize: 26, lineHeight: 32, fontWeight: '600', color: colors.ink },
   statLabel: { ...typography.caption, color: colors.inkMuted, marginTop: 2 },
+  linksCard: { marginTop: spacing.md, backgroundColor: colors.white, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
+  linksHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingTop: 12 },
+  linksTitle: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.ink },
+  linksRow: { flexDirection: 'row' },
+  linksCell: { flex: 1, paddingVertical: 10, paddingHorizontal: 12 },
+  linksNum: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  linksValue: { ...typography.number, fontSize: 20, lineHeight: 26, fontWeight: '600', color: colors.ink },
   emptyLine: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1757,20 +1908,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   emptyLineText: { ...typography.bodyMuted, flex: 1 },
-  quickAction: {
-    marginTop: spacing.sm,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingVertical: 14,
-    paddingHorizontal: 14,
-  },
   quickActionPressed: { backgroundColor: colors.surface2 },
-  quickActionLabel: { fontSize: 14, fontWeight: '500', color: colors.ink, flexShrink: 1 },
   filterRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.sm },
   dayToggle: { flexDirection: 'row', backgroundColor: colors.surface2, borderRadius: radius.md, padding: 3, marginBottom: spacing.sm, alignSelf: 'flex-start' },
   dayToggleItem: { minHeight: 36, paddingHorizontal: spacing.md, borderRadius: radius.sm, justifyContent: 'center' },

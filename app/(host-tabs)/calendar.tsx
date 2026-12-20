@@ -2,6 +2,7 @@ import { useHostAccess } from '@/lib/access';
 import { AutoPricingSheet, AutoTarget } from '@/components/auto-pricing-sheet';
 import { useProStrings } from '@/lib/i18n/pro-strings';
 import { PriceSheet, PriceTarget } from '@/components/price-sheet';
+import { AddSheet } from '@/components/add-sheet';
 import { usePlannerStrings } from '@/lib/i18n/planner-strings';
 import type { RatesCalendar } from '@/lib/api';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
@@ -1057,57 +1058,13 @@ function CalendarScreen() {
         </Pressable>
       </Modal>
 
-      {/* "+ Add": what to put on the calendar */}
-      <Modal visible={addOpen} animationType="fade" transparent onRequestClose={() => setAddOpen(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setAddOpen(false)}>
-          <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
-            <Text style={typography.h2}>{bs.addTitle}</Text>
-            <Text style={[typography.bodyMuted, { marginBottom: spacing.md }]}>
-              {properties.find((p) => p.id === propertyFilter)?.name ?? bs.allProperties}
-            </Text>
-            <View style={styles.addBox}>
-              {[
-                { icon: 'lock-closed-outline', title: bs.blockTitle, desc: bs.blockDesc, go: () => openBlock() },
-                { icon: 'person-outline', title: bs.offlineTitle, desc: bs.offlineDesc, go: () => openBlock({ mode: 'offline' }) },
-                // Prices: Pro plans, owner and managers (what the server allows).
-                ...(isPro && isManager
-                  ? [{ icon: 'pricetag-outline', title: bs.priceTitle, desc: bs.priceDesc, go: () => openBlock({ mode: 'price' }) }]
-                  : []),
-                {
-                  icon: 'link-outline',
-                  title: bs.linkTitle,
-                  desc: bs.linkDesc,
-                  go: () =>
-                    router.push({
-                      pathname: '/host/checkin/new',
-                      params: propertyFilter && propertyFilter !== '__NONE__' ? { propertyId: propertyFilter } : {},
-                    }),
-                },
-              ].map((o, i) => (
-                <Pressable
-                  key={o.title}
-                  onPress={() => {
-                    setAddOpen(false);
-                    o.go();
-                  }}
-                  style={({ pressed }) => [styles.addRow, i > 0 && styles.addRowDivider, pressed && { opacity: 0.6 }]}
-                  accessibilityRole="button"
-                >
-                  <View style={styles.addIcon}>
-                    <Ionicons name={o.icon as any} size={18} color={colors.green700} />
-                  </View>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={[typography.body, { fontWeight: '600' }]}>{o.title}</Text>
-                    <Text style={typography.caption}>{o.desc}</Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
-                </Pressable>
-              ))}
-            </View>
-            <Button label={bs.cancel} variant="outline" onPress={() => setAddOpen(false)} style={{ marginTop: spacing.md }} />
-          </View>
-        </Pressable>
-      </Modal>
+      {/* "+ Add": the same sheet as Today's, starting on the property being looked at. */}
+      <AddSheet
+        visible={addOpen}
+        onClose={() => setAddOpen(false)}
+        propertyId={propertyFilter && propertyFilter !== '__NONE__' ? propertyFilter : undefined}
+        subtitle={properties.find((p) => p.id === propertyFilter)?.name ?? bs.allProperties}
+      />
 
       {/* Event detail */}
       <Modal visible={!!selectedEvent} animationType="fade" transparent onRequestClose={() => setSelectedEvent(null)}>
@@ -1429,10 +1386,6 @@ const styles = StyleSheet.create({
   titleBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   addLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 40, paddingHorizontal: 14, borderRadius: radius.sm, backgroundColor: colors.primary },
   addLinkText: { color: colors.onPrimary, fontWeight: '600', fontSize: 14 },
-  addBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.white },
-  addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, minHeight: 64 },
-  addRowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
-  addIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
   planGrid: { flexDirection: 'row', backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: 'hidden' },
   planLabel: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: colors.border },
   planLabelText: { flex: 1, fontSize: 12, lineHeight: 16, fontWeight: '600', color: colors.ink },

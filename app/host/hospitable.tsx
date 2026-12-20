@@ -141,7 +141,7 @@ function HospitableConnectInner() {
 
         <Reveal delay={160}>
           <AnimatedPressable
-            onPress={() => router.push('/(host-tabs)/properties')}
+            onPress={() => router.push('/host/places')}
             scaleTo={0.98}
             style={styles.infoRow}
           >

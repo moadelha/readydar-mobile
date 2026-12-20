@@ -3,7 +3,8 @@ import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking } from
 import { Text } from '@/components/text';
 import { Stack, useRouter, useFocusEffect } from 'expo-router';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, PendingTurnoverItem } from '@/lib/api';
+import { api, PendingTurnoverItem, propertyCoverUrl } from '@/lib/api';
+import { PropertyThumb } from '@/components/host-ui';
 import { Screen, Card, EmptyState, LoadingScreen, ErrorBanner } from '@/components/ui';
 import { Button } from '@/components/Button';
 import { colors, spacing, typography } from '@/theme';
@@ -36,12 +37,18 @@ export default function TurnoversScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  // Each place's cover photo (this list's own data carries only door photos).
+  const [covers, setCovers] = useState<Record<string, string | null>>({});
 
   const load = useCallback(async () => {
     if (!session) return;
     setError(null);
     try {
-      const data = await api.turnovers.listPending(session.accessToken);
+      const [data, places] = await Promise.all([
+        api.turnovers.listPending(session.accessToken),
+        api.properties.listMine(session.accessToken).catch(() => null),
+      ]);
+      if (places) setCovers(Object.fromEntries(places.map((p) => [p.id, propertyCoverUrl(p, 100)])));
       setNeedsConfirmation([
         ...data.needsConfirmation.guestCheckIns.map((item) => ({ kind: 'checkin' as const, item })),
         ...data.needsConfirmation.externalReservations.map((item) => ({ kind: 'reservation' as const, item })),
@@ -135,6 +142,7 @@ export default function TurnoversScreen() {
                 {needsConfirmation.map((row) => (
                   <Card key={row.item.id} style={{ marginBottom: spacing.sm }}>
                     <View style={styles.row}>
+                      <PropertyThumb photoUrl={covers[row.item.property.id] ?? null} size={48} />
                       <View style={{ flex: 1 }}>
                         <Text style={typography.h3}>{guestLabel(row.item, s)}</Text>
                         <Text style={typography.bodyMuted}>{row.item.property.name}</Text>
@@ -166,6 +174,7 @@ export default function TurnoversScreen() {
                 {readyToSend.map((row) => (
                   <Card key={row.item.id} style={{ marginBottom: spacing.sm }}>
                     <View style={styles.row}>
+                      <PropertyThumb photoUrl={covers[row.item.property.id] ?? null} size={48} />
                       <View style={{ flex: 1 }}>
                         <Text style={typography.h3}>{guestLabel(row.item, s)}</Text>
                         <Text style={typography.bodyMuted}>{row.item.property.name}</Text>

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ScrollView, Pressable, Alert } from 'react-native';
+import { View, StyleSheet, ScrollView, Pressable, Alert, Linking, Share } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
-import { Screen, TextField, Chip, ErrorBanner, Checkbox } from '@/components/ui';
+import { Screen, TextField, Chip, ErrorBanner, Checkbox, SegmentedControl } from '@/components/ui';
 import { Button } from '@/components/Button';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, CalendarEvent, Property, RateDay } from '@/lib/api';
+import { api, CalendarEvent, Property, RateDay, GuestCheckIn, CheckInLanguage, propertyCoverUrl, resolveCheckInUrl } from '@/lib/api';
+import * as Clipboard from 'expo-clipboard';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { PropertyThumb } from '@/components/host-ui';
+import { useBookingStrings } from '@/lib/i18n/booking-strings';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useToast } from '@/lib/toast';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -17,6 +21,7 @@ import {
   addDaysIso,
   dateLocale,
   eventAccentColor,
+  eventGuestName as eventGuestNameOf,
   parseDateOnly,
   todayIso,
   weekdayLetters,
@@ -25,8 +30,13 @@ import {
 import { useBlockStrings, REASON_KEYS, ReasonKey, ALL_REASON_LABELS } from '@/lib/i18n/block-strings';
 
 /**
- * Block nights on one or more properties, or record a booking taken outside
- * the channels — picked on a calendar that shows who is already there.
+ * Block nights on one or more properties, or make a new direct booking —
+ * picked on a calendar that shows who is already there.
+ *
+ * A new booking ('offline' mode) is saved as the guest's check-in link (the
+ * server counts a link's nights as taken and closes them on the channels),
+ * then the link is offered for sending. Dates that exactly match an
+ * Airbnb/Booking.com stay make that guest's link instead of a new booking.
  *
  * Params: propertyId (preselected), start (first night), mode ('block' |
  * 'offline'), and for "Change dates" on an existing entry: replaceId (the
@@ -49,6 +59,15 @@ function overlapping(events: CalendarEvent[], propertyId: string, start: string,
       e.date.slice(0, 10) < end &&
       (e.endDate || e.date).slice(0, 10) > start,
   );
+}
+
+/** An Airbnb/Booking.com stay with exactly these dates and no check-in link yet: the link is for that guest. */
+function channelStayOn(events: CalendarEvent[], propertyId: string, start: string, end: string) {
+  const hits = overlapping(events, propertyId, start, end);
+  if (hits.length !== 1) return null;
+  const e = hits[0];
+  const fromChannel = e.source !== 'DIRECT' && e.source !== 'MANUAL';
+  return fromChannel && !e.checkInId && e.date.slice(0, 10) === start && (e.endDate || e.date).slice(0, 10) === end ? e : null;
 }
 
 /** Reads a saved note ("Repairs · plumber Tuesday") back into its reason and free text. */
@@ -97,6 +116,12 @@ export default function BlockDatesScreen() {
   const [note, setNote] = useState(saved.text);
   const [guestName, setGuestName] = useState(mode === 'offline' ? saved.text : '');
   const [rate, setRate] = useState('');
+  const bk = useBookingStrings();
+  const [guestCount, setGuestCount] = useState('2');
+  const [formLang, setFormLang] = useState<CheckInLanguage>(lang === 'FR' || lang === 'AR' ? lang : 'EN');
+  /** The saved booking's check-in link: the last step offers to send it. */
+  const [created, setCreated] = useState<GuestCheckIn | null>(null);
+  const [copied, setCopied] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>(params.propertyId ? [params.propertyId] : []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -243,11 +268,16 @@ export default function BlockDatesScreen() {
     setError(null);
     setBusy(true);
     try {
-      const list = await api.properties.getCalendar(start, addDaysIso(end, -1), session.accessToken);
+      // A co-host who makes check-in links without calendar access: the booking goes ahead unchecked.
+      const list = await api.properties
+        .getCalendar(start, addDaysIso(end, -1), session.accessToken)
+        .catch((err) => (mode === 'offline' ? ([] as CalendarEvent[]) : Promise.reject(err)));
       setRangeEvents(list);
       if (mode === 'offline' && primaryId) {
         const clash = overlapping(list, primaryId, start, end, replaceId)[0];
-        if (clash) {
+        const channelStay = channelStayOn(list, primaryId, start, end);
+        if (channelStay) setGuestName(eventGuestNameOf(channelStay) ?? '');
+        if (clash && !channelStay) {
           setError(s.alreadyTaken(fd(clash.date.slice(0, 10)), fd((clash.endDate || clash.date).slice(0, 10))));
           return;
         }
@@ -341,22 +371,95 @@ export default function BlockDatesScreen() {
     ]);
   }
 
+  /** A new direct booking: saved as the guest's check-in link, then offered for sending. */
+  async function saveBooking() {
+    if (!session || !start || !end || !primaryId) return;
+    setError(null);
+    const name = guestName.trim();
+    if (!channelStay && !name) return setError(bk.nameRequired);
+    const trimmed = rate.trim().replace(',', '.');
+    const nightlyRate = channelStay || !trimmed ? undefined : Number(trimmed);
+    if (nightlyRate !== undefined && (Number.isNaN(nightlyRate) || nightlyRate < 0)) return setError(bk.priceInvalid);
+    setBusy(true);
+    try {
+      const link = await api.checkins.createLink(
+        primaryId,
+        {
+          expectedCheckIn: start,
+          expectedCheckOut: end,
+          guestNameHint: name || undefined,
+          guestCount: Math.min(20, Math.max(1, Number(guestCount) || 1)),
+          language: formLang,
+          nightlyRate,
+        },
+        session.accessToken,
+      );
+      setCreated(link);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : s.error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Shared by hand: the Guests screen then counts this link as sent. */
+  async function markShared(id: string) {
+    if (!session) return;
+    const key = `checkin-shared:${session.user.id}`;
+    try {
+      const map = JSON.parse((await AsyncStorage.getItem(key)) ?? '{}');
+      map[id] = new Date().toISOString();
+      await AsyncStorage.setItem(key, JSON.stringify(map));
+    } catch {
+      /* Only the "sent" label depends on it. */
+    }
+  }
+
+  function linkMessage() {
+    return t.checkinNew.shareMessage(primary?.name ?? null, resolveCheckInUrl(created!.token));
+  }
+
+  async function sendWhatsApp() {
+    if (!created) return;
+    await markShared(created.id);
+    await Linking.openURL(`https://wa.me/?text=${encodeURIComponent(linkMessage())}`);
+  }
+
+  async function shareOther() {
+    if (!created) return;
+    try {
+      const r = await Share.share({ message: linkMessage() });
+      if (r.action === Share.sharedAction) await markShared(created.id);
+    } catch {
+      /* Dismissed. */
+    }
+  }
+
+  async function copyLink() {
+    if (!created) return;
+    await Clipboard.setStringAsync(resolveCheckInUrl(created.token));
+    await markShared(created.id);
+    setCopied(true);
+  }
+
+  function finish() {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(host-tabs)/calendar');
+  }
+
   async function save() {
     if (isPrice) return savePrices();
+    if (mode === 'offline') {
+      if (offlineClash) return setError(s.alreadyTaken(fd(offlineClash.date.slice(0, 10)), fd((offlineClash.endDate || offlineClash.date).slice(0, 10))));
+      return saveBooking();
+    }
     if (!session || !start || !end) return;
     setError(null);
-    const ids = mode === 'offline' ? (primaryId ? [primaryId] : []) : selectedIds;
+    const ids = selectedIds;
     if (!ids.length) return setError(s.pickOne);
-    if (mode === 'offline' && offlineClash) return setError(s.alreadyTaken(fd(offlineClash.date.slice(0, 10)), fd((offlineClash.endDate || offlineClash.date).slice(0, 10))));
-    let nightlyRate: number | undefined;
-    let text: string | undefined;
-    if (mode === 'offline') {
-      nightlyRate = Number(rate.replace(',', '.'));
-      if (!rate.trim() || Number.isNaN(nightlyRate) || nightlyRate < 0) return setError(s.rateRequired);
-      text = guestName.trim() || undefined;
-    } else {
-      text = [reason ? s.reasons[reason] : null, note.trim() || null].filter(Boolean).join(' · ') || undefined;
-    }
+    // Blocks only now: a direct booking is saved by saveBooking().
+    const nightlyRate: number | undefined = undefined;
+    const text = [reason ? s.reasons[reason] : null, note.trim() || null].filter(Boolean).join(' · ') || undefined;
     setBusy(true);
     const failed: string[] = [];
     let lastError: string | null = null;
@@ -382,7 +485,7 @@ export default function BlockDatesScreen() {
       return;
     }
     if (failed.length) toast.show(s.someFailed(failed.join(', ')), 'error');
-    else toast.show(replaceId ? s.datesChanged : mode === 'offline' ? s.bookingSaved : s.blocked(ids.length), 'success');
+    else toast.show(replaceId ? s.datesChanged : s.blocked(ids.length), 'success');
     if (router.canGoBack()) router.back();
     else router.replace('/(host-tabs)/calendar');
   }
@@ -391,7 +494,7 @@ export default function BlockDatesScreen() {
   const lastNight = end ? addDaysIso(end, -1) : null;
   const rangeLabel = start && end ? (isPrice ? (nights === 1 ? fd(start) : s.range(fd(start), fd(lastNight!))) : s.range(fd(start), fd(end))) : '';
   const monthTitle = new Date(view.year, view.month, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
-  const title = mode === 'offline' ? s.offlineTitle : isPrice ? s.priceTitle : s.blockTitle;
+  const title = mode === 'offline' ? bk.title : isPrice ? s.priceTitle : s.blockTitle;
   const money = (n: number) => `${Math.round(n).toLocaleString(locale)} ${currency}`;
   const nowRange = (() => {
     const rates = rangeRates.map((d) => d.rate).filter((x): x is number => x != null);
@@ -403,12 +506,45 @@ export default function BlockDatesScreen() {
   const chosen = properties.filter((p) => (mode === 'offline' ? p.id === primaryId : selectedIds.includes(p.id) && (!isPrice || sameCurrency(p.id))));
   const anyConnected = chosen.some((p) => !!p.channexPropertyId);
   // An outside booking can't share nights with another guest (a block can).
-  const offlineClash = mode === 'offline' && primaryId && start && end ? overlapping(rangeEvents, primaryId, start, end)[0] ?? null : null;
+  const channelStay = mode === 'offline' && primaryId && start && end ? channelStayOn(rangeEvents, primaryId, start, end) : null;
+  const offlineClash = mode === 'offline' && primaryId && start && end && !channelStay ? overlapping(rangeEvents, primaryId, start, end)[0] ?? null : null;
+
+  if (created && start && end) {
+    return (
+      <Screen edges={['bottom']}>
+        <Stack.Screen options={{ headerShown: true, title: channelStay ? bk.linkMadeTitle : bk.savedTitle, headerBackVisible: false, gestureEnabled: false }} />
+        <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 220 }]}>
+          <View style={styles.doneHead}>
+            <Ionicons name="checkmark-circle" size={28} color={colors.success} />
+            <Text style={[typography.h2, { flex: 1 }]}>{channelStay ? bk.linkMadeTitle : bk.savedTitle}</Text>
+          </View>
+          <View style={styles.doneCard}>
+            <PropertyThumb photoUrl={propertyCoverUrl(primary ?? undefined, 110)} size={48} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={1}>{guestName.trim() || bk.someone}</Text>
+              <Text style={typography.caption} numberOfLines={1}>{primary?.name}</Text>
+              <Text style={typography.caption}>{`${rangeLabel} · ${s.nights(nights)}`}</Text>
+            </View>
+          </View>
+          <Text style={[typography.bodyMuted, { marginTop: spacing.md }]}>{bk.savedBody}</Text>
+          <Pressable onPress={copyLink} style={styles.linkBox} accessibilityRole="button" accessibilityLabel={bk.copy}>
+            <Text style={[typography.caption, { flex: 1 }]} numberOfLines={1} selectable>{resolveCheckInUrl(created.token)}</Text>
+            <Text style={styles.link}>{copied ? bk.copied : bk.copy}</Text>
+          </Pressable>
+        </ScrollView>
+        <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom, gap: spacing.sm }]}>
+          <Button label={bk.sendWhatsApp} onPress={sendWhatsApp} />
+          <Button label={bk.shareOther} variant="outline" onPress={shareOther} />
+          <Button label={bk.done} variant="outline" onPress={finish} />
+        </View>
+      </Screen>
+    );
+  }
 
   if (step === 'details' && start && end) {
     return (
       <Screen edges={['bottom']}>
-        <Stack.Screen options={{ headerShown: true, title: mode === 'offline' ? s.offlineTitle : isPrice ? s.priceTitle : s.blockN(nights), headerBackTitle: s.cancel }} />
+        <Stack.Screen options={{ headerShown: true, title: mode === 'offline' ? bk.title : isPrice ? s.priceTitle : s.blockN(nights), headerBackTitle: s.cancel }} />
         <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 120 }]} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => setStep('dates')} style={styles.rangeLine} accessibilityRole="button">
             <Ionicons name="calendar-outline" size={18} color={colors.primary} />
@@ -475,6 +611,7 @@ export default function BlockDatesScreen() {
                           accessibilityState={{ checked: on }}
                         >
                           <View style={[styles.check, on && styles.checkOn]}>{on && <Ionicons name="checkmark" size={16} color={colors.onPrimary} />}</View>
+                          <PropertyThumb photoUrl={propertyCoverUrl(p, 80)} size={36} />
                           <Text style={[typography.body, { fontWeight: '600', flex: 1 }]} numberOfLines={1}>{p.name}</Text>
                         </Pressable>
                       );
@@ -486,11 +623,39 @@ export default function BlockDatesScreen() {
             </>
           ) : mode === 'offline' ? (
             <>
-              <Text style={styles.cap}>{s.property}</Text>
-              <Text style={[typography.body, { fontWeight: '600', marginBottom: spacing.md }]}>{primary?.name}</Text>
-              <TextField label={s.guestName} value={guestName} onChangeText={setGuestName} placeholder={s.guestNamePlaceholder} autoCapitalize="words" />
-              <TextField label={`${s.rate} (MAD)`} value={rate} onChangeText={setRate} keyboardType="numeric" placeholder="650" />
-              <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{s.rateHint}</Text>
+              <View style={styles.placeLine}>
+                <PropertyThumb photoUrl={propertyCoverUrl(primary ?? undefined, 110)} size={44} />
+                <Text style={[typography.body, { fontWeight: '600', flex: 1 }]} numberOfLines={2}>{primary?.name}</Text>
+              </View>
+              {channelStay && (
+                <View style={styles.channelNote}>
+                  <Ionicons name="information-circle-outline" size={18} color={colors.info} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[typography.body, { fontWeight: '600' }]}>
+                      {bk.channelGuestTitle(eventGuestNameOf(channelStay) ?? bk.someone, channelStay.channelName ?? (channelStay.source === 'AIRBNB' ? 'Airbnb' : 'Booking.com'))}
+                    </Text>
+                    <Text style={typography.caption}>{bk.channelGuestBody}</Text>
+                  </View>
+                </View>
+              )}
+              <TextField label={bk.guestName} value={guestName} onChangeText={setGuestName} placeholder={bk.guestNamePlaceholder} autoCapitalize="words" />
+              <TextField label={bk.guests} value={guestCount} onChangeText={setGuestCount} keyboardType="number-pad" placeholder="2" />
+              {!channelStay && (
+                <>
+                  <TextField label={bk.pricePerNight} value={rate} onChangeText={setRate} keyboardType="decimal-pad" placeholder="650" />
+                  <Text style={[typography.caption, { marginTop: -spacing.sm }]}>{bk.priceHint}</Text>
+                </>
+              )}
+              <Text style={styles.cap}>{bk.formLanguage}</Text>
+              <SegmentedControl
+                value={formLang}
+                onChange={(v) => setFormLang(v as CheckInLanguage)}
+                options={[
+                  { value: 'EN', label: 'English' },
+                  { value: 'FR', label: 'Français' },
+                  { value: 'AR', label: 'العربية' },
+                ]}
+              />
             </>
           ) : (
             <>
@@ -520,6 +685,7 @@ export default function BlockDatesScreen() {
                           accessibilityState={{ checked: on }}
                         >
                           <View style={[styles.check, on && styles.checkOn]}>{on && <Ionicons name="checkmark" size={16} color={colors.onPrimary} />}</View>
+                          <PropertyThumb photoUrl={propertyCoverUrl(p, 80)} size={36} />
                           <View style={{ flex: 1, gap: 2 }}>
                             <Text style={[typography.body, { fontWeight: '600' }]} numberOfLines={1}>{p.name}</Text>
                             {clash ? (
@@ -553,7 +719,7 @@ export default function BlockDatesScreen() {
         </ScrollView>
         <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
           <Button
-            label={mode === 'offline' ? s.saveBooking : isPrice ? s.savePrices(nights) : s.blockN(nights)}
+            label={mode === 'offline' ? (channelStay ? bk.makeLink : bk.save) : isPrice ? s.savePrices(nights) : s.blockN(nights)}
             onPress={save}
             loading={busy}
             disabled={busy || (mode !== 'offline' && !selectedIds.length) || !!offlineClash}
@@ -574,6 +740,7 @@ export default function BlockDatesScreen() {
               <Chip
                 key={p.id}
                 label={p.name}
+                imageUrl={propertyCoverUrl(p, 64)}
                 active={p.id === primaryId}
                 onPress={() => {
                   setPrimaryId(p.id);
@@ -583,7 +750,12 @@ export default function BlockDatesScreen() {
             ))}
           </ScrollView>
         )}
-        {(properties.length <= 1 || replaceId) && primary && <Text style={[typography.bodyMuted, { marginBottom: spacing.sm }]}>{primary.name}</Text>}
+        {(properties.length <= 1 || replaceId) && primary && (
+          <View style={[styles.placeLine, { marginBottom: spacing.sm }]}>
+            <PropertyThumb photoUrl={propertyCoverUrl(primary, 80)} size={36} />
+            <Text style={[typography.body, { fontWeight: '600', flex: 1 }]} numberOfLines={1}>{primary.name}</Text>
+          </View>
+        )}
 
         {!replaceId && (
           <View style={styles.wrap}>
@@ -721,6 +893,11 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   link: { color: colors.green700, fontWeight: '600', fontSize: 14 },
+  placeLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.md },
+  channelNote: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', backgroundColor: colors.infoBg, borderRadius: radius.md, padding: spacing.md, marginBottom: spacing.md },
+  doneHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
+  doneCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.md },
+  linkBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 48, marginTop: spacing.md, paddingHorizontal: spacing.md, backgroundColor: colors.surface2, borderRadius: radius.md },
   kindBox: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md },
   kindRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md },
   radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },

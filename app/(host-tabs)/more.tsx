@@ -3,10 +3,10 @@ import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { Text } from '@/components/text';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useAuth } from '@/lib/auth-context';
-import { api } from '@/lib/api';
+import { api, propertyCoverUrl } from '@/lib/api';
 import { todayIso } from '@/lib/calendar-visuals';
 import { useListStrings } from '@/lib/i18n/list-strings';
-import { StatusTag, type Tone } from '@/components/host-ui';
+import { StatusTag, PropertyThumb, type Tone } from '@/components/host-ui';
 import { Screen } from '@/components/ui';
 import { colors, radius, spacing, typography } from '@/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -20,8 +20,9 @@ import { useReviewsStrings } from '@/lib/i18n/reviews-strings';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { useDeskStrings } from '@/lib/i18n/desk-strings';
 import { rtlFlip } from '@/lib/rtl';
+import { useNavStrings } from '@/lib/i18n/nav-strings';
 
-type Entry = { icon: string; label: string; description: string; path: string; visible: boolean; badge?: { label: string; tone: Tone } | null };
+type Entry = { icon: string; photo?: string | null; label: string; description: string; path: string; visible: boolean; badge?: { label: string; tone: Tone } | null };
 
 /**
  * Everything that isn't a tab, as one grouped list — the way a phone's own
@@ -41,6 +42,9 @@ export default function MoreScreen() {
   const isHostel = businessType === 'HOSTEL';
   const { session } = useAuth();
   const ls = useListStrings();
+  const ns = useNavStrings();
+  /** Apartment hosts' places, for Your places (the Properties tab is gone). */
+  const [places, setPlaces] = useState<{ id: string; name: string; photo: string | null }[]>([]);
   /** Counts for the header and the badges; each one is optional, so a failure just hides it. */
   const [stats, setStats] = useState<{ properties: number | null; checkouts: number; unanswered: number }>({ properties: null, checkouts: 0, unanswered: 0 });
 
@@ -51,7 +55,15 @@ export default function MoreScreen() {
       const today = todayIso();
       let live = true;
       Promise.all([
-        has('CALENDAR') ? api.properties.listMine(token).then((l) => l.length).catch(() => null) : Promise.resolve(null),
+        has('CALENDAR')
+          ? api.properties
+              .listMine(token)
+              .then((l) => {
+                if (live) setPlaces(l.map((p) => ({ id: p.id, name: p.name, photo: propertyCoverUrl(p, 80) })));
+                return l.length;
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
         has('CALENDAR') && !isHostel
           ? api.properties
               .getCalendar(today, today, token)
@@ -87,6 +99,14 @@ export default function MoreScreen() {
   // Hostels don't get the apartment tools: WhatsApp cleaner alerts (their
   // housekeeping is the Housekeeping tab) and the rental contract.
   const groups: { title: string; items: Entry[] }[] = [
+    // Apartment hosts: the first three places, then the full list (where adding one lives too).
+    {
+      title: ns.yourPlaces,
+      items: [
+        ...places.slice(0, 3).map((p) => ({ icon: 'home-outline', photo: p.photo, label: p.name, description: ns.placeDesc, path: `/host/property/${p.id}`, visible: has('CALENDAR') && !isHostel })),
+        { icon: 'business-outline', label: ns.allPlaces(places.length), description: '', path: '/host/places', visible: has('CALENDAR') && !isHostel },
+      ],
+    },
     {
       title: ls.everyDay,
       items: [
@@ -99,7 +119,7 @@ export default function MoreScreen() {
           visible: has('CALENDAR') && !isHostel,
           badge: stats.checkouts > 0 ? { label: ls.checkoutsToday(stats.checkouts), tone: 'danger' } : null,
         },
-        { icon: 'people-outline', label: t.more.guests, description: t.more.guestsDesc, path: '/host/guests', visible: has('CHECKINS') },
+        { icon: 'people-outline', label: t.more.guests, description: t.more.guestsDesc, path: '/host/guests', visible: has('CHECKINS') && isHostel },
         // Reading reviews is open to every host (GuestReviewsController); replying is Pro, gated inside the screen.
         {
           icon: 'star-outline',
@@ -172,13 +192,21 @@ export default function MoreScreen() {
                     style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface2 }]}
                     accessibilityRole="button"
                   >
-                    <Ionicons name={item.icon as any} size={20} color={colors.inkMuted} style={styles.icon} />
+                    {item.photo !== undefined ? (
+                      <View style={styles.photo}>
+                        <PropertyThumb photoUrl={item.photo} size={32} />
+                      </View>
+                    ) : (
+                      <Ionicons name={item.icon as any} size={20} color={colors.inkMuted} style={styles.icon} />
+                    )}
                     <View style={[styles.rowBody, i > 0 && styles.divider]}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.label}>{item.label}</Text>
-                        <Text style={styles.description} numberOfLines={2}>
-                          {item.description}
-                        </Text>
+                        {item.description ? (
+                          <Text style={styles.description} numberOfLines={2}>
+                            {item.description}
+                          </Text>
+                        ) : null}
                       </View>
                       {item.badge && <StatusTag label={item.badge.label} tone={item.badge.tone} />}
                       <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
@@ -219,6 +247,8 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', paddingStart: spacing.md },
   icon: { marginEnd: spacing.md },
+  // A place's photo sits where the icon goes, a little wider: names alone get mixed up.
+  photo: { marginStart: -6, marginEnd: spacing.md - 6 },
   // The divider starts after the icon, like a native grouped list.
   rowBody: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 60, paddingVertical: 10, paddingEnd: spacing.md },
   divider: { borderTopWidth: 1, borderTopColor: colors.border },

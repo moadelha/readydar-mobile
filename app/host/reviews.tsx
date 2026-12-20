@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Screen, LoadingScreen, ErrorBanner, EmptyState } from '@/components/ui';
 import { ReviewCard, TrendChip, TrendText } from '@/components/review-card';
 import { useAuth, ApiError } from '@/lib/auth-context';
+import { PropertyThumb } from '@/components/host-ui';
 import { api, GuestReview, GuestReviewPropertyOverview, ReviewAiAvailability, resolveThumbnailUrl } from '@/lib/api';
 import { NO_SELLING } from '@/lib/store-rules';
 import { usePlanConsole } from '@/lib/plan-console';
@@ -320,6 +321,7 @@ export default function ReviewsScreen() {
                       style={({ pressed }) => [styles.propRow, index > 0 && styles.divider, pressed && { backgroundColor: colors.surface2 }]}
                       accessibilityRole="button"
                     >
+                      <PropertyThumb photoUrl={p.photoUrl ? resolveThumbnailUrl(p.photoUrl, 100) : null} size={44} />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                         <Text style={styles.rowTitle} numberOfLines={1}>{p.name}</Text>
                         <Text style={typography.caption} numberOfLines={1}>{meta}</Text>

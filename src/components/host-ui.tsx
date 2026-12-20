@@ -20,7 +20,7 @@ import { rtlFlip } from '@/lib/rtl';
  * left as dead code.
  */
 
-export type Tone = 'neutral' | 'primary' | 'accent' | 'success' | 'danger';
+export type Tone = 'neutral' | 'primary' | 'accent' | 'success' | 'danger' | 'info';
 
 const TONE_COLOR: Record<Tone, string> = {
   neutral: colors.inkMuted,
@@ -28,6 +28,7 @@ const TONE_COLOR: Record<Tone, string> = {
   accent: colors.warning,
   success: colors.success,
   danger: colors.danger,
+  info: colors.info,
 };
 
 const TONE_BG: Record<Tone, string> = {
@@ -36,6 +37,7 @@ const TONE_BG: Record<Tone, string> = {
   accent: colors.warningBg,
   success: colors.successBg,
   danger: colors.dangerBg,
+  info: colors.infoBg,
 };
 
 /**

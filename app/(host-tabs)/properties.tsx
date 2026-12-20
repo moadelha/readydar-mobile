@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert, TextInput, ScrollView } from 'react-native';
 import { Text } from '@/components/text';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, Stack } from 'expo-router';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CalendarEvent, Property, PropertyStatusItem, propertyCoverUrl } from '@/lib/api';
 import { FirstRun } from '@/components/first-run';
@@ -28,7 +28,7 @@ const blank = (v?: string | null) => !v || !v.trim();
  * next stay — rather than the address and nightly price a host already
  * knows (those are on the property's own page).
  */
-export default function PropertiesScreen() {
+export default function PropertiesScreen({ pushed = false }: { pushed?: boolean }) {
   const { session } = useAuth();
   const router = useRouter();
   const { t, lang } = useLanguage();
@@ -126,7 +126,9 @@ export default function PropertiesScreen() {
   if (isLoading) return <LoadingScreen />;
 
   return (
-    <Screen edges={['top']}>
+    <Screen edges={pushed ? ['bottom'] : ['top']}>
+      {/* Opened from More (/host/places): a back arrow above the same page. */}
+      {pushed && <Stack.Screen options={{ headerShown: true, title: '', headerShadowVisible: false }} />}
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
           <Text style={typography.h1}>{t.propertiesList.title}</Text>

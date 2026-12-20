@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { View, StyleSheet, FlatList, Pressable, RefreshControl } from 'react-native';
 import { Text } from '@/components/text';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -6,7 +6,8 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, ErrorBanner, EmptyState, SegmentedControl, SkeletonListItem, AnimatedPressable } from '@/components/ui';
 import { ChannelMark } from '@/components/channel-mark';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, GuestThread } from '@/lib/api';
+import { api, GuestThread, propertyCoverUrl } from '@/lib/api';
+import { PropertyThumb } from '@/components/host-ui';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useMessagesStrings, providerName } from '@/lib/i18n/messages-strings';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -34,6 +35,15 @@ export default function MessagesScreen() {
   const [threads, setThreads] = useState<GuestThread[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // Each place's cover photo, next to its name on every thread (names alone get mixed up).
+  const [covers, setCovers] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    if (!token || !canMessages) return;
+    api.properties
+      .listMine(token)
+      .then((list) => setCovers(Object.fromEntries(list.map((p) => [p.id, propertyCoverUrl(p, 60)]))))
+      .catch(() => {});
+  }, [token, canMessages]);
 
   const load = useCallback(async () => {
     if (!token || !canMessages) return;
@@ -127,7 +137,7 @@ export default function MessagesScreen() {
             ) : null
           }
           renderItem={({ item }) => (
-            <ThreadRow thread={item} onPress={() => router.push({ pathname: '/host/messages/[id]', params: { id: item.id } })} />
+            <ThreadRow thread={item} cover={covers[item.property.id] ?? null} onPress={() => router.push({ pathname: '/host/messages/[id]', params: { id: item.id } })} />
           )}
         />
       )}
@@ -135,7 +145,7 @@ export default function MessagesScreen() {
   );
 }
 
-function ThreadRow({ thread, onPress }: { thread: GuestThread; onPress: () => void }) {
+function ThreadRow({ thread, cover, onPress }: { thread: GuestThread; cover: string | null; onPress: () => void }) {
   const m = useMessagesStrings();
   const locale = dateLocale(useLanguage().lang);
   const unread = thread.unreadCount > 0;
@@ -153,10 +163,13 @@ function ThreadRow({ thread, onPress }: { thread: GuestThread; onPress: () => vo
           </Text>
           {thread.lastMessageAt && <Text style={[styles.time, unread && styles.timeUnread]}>{fmtShort(thread.lastMessageAt, locale)}</Text>}
         </View>
-        <Text style={typography.caption} numberOfLines={1}>
-          {providerName(thread.provider)} · {thread.property.name}
-          {thread.reservation ? ` · ${fmtDay(thread.reservation.checkIn, locale)} – ${fmtDay(thread.reservation.checkOut, locale)}` : ''}
-        </Text>
+        <View style={styles.placeLine}>
+          <PropertyThumb photoUrl={cover} size={18} />
+          <Text style={[typography.caption, { flex: 1 }]} numberOfLines={1}>
+            {thread.property.name} · {providerName(thread.provider)}
+            {thread.reservation ? ` · ${fmtDay(thread.reservation.checkIn, locale)} – ${fmtDay(thread.reservation.checkOut, locale)}` : ''}
+          </Text>
+        </View>
         <View style={styles.rowBottom}>
           <Text style={[styles.preview, unread && styles.previewUnread]} numberOfLines={1}>
             {preview}
@@ -208,6 +221,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   rowTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  placeLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   guestName: { ...typography.h3, flex: 1, fontWeight: '500' },
   guestNameUnread: { fontWeight: '700' },
   time: { ...typography.caption },
