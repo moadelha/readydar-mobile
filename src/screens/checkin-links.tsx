@@ -263,24 +263,20 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
           accessibilityRole="button"
           accessibilityLabel={`${name}, ${stayDay(c.expectedCheckIn)}`}
         >
-          {(() => {
-            const day = stayDay(c.expectedCheckIn);
-            // Words (Today, Tomorrow) in the body font so they fit; dates in mono.
-            const word = day === s.today || day === s.tomorrow;
-            return (
-              <Text style={[styles.date, word && styles.dateWord]} numberOfLines={1}>
-                {day}
-              </Text>
-            );
-          })()}
           {/* The place's photo: names alone get mixed up. */}
-          <PropertyThumb photoUrl={c.property.photoUrl ? resolveThumbnailUrl(c.property.photoUrl, 80) : null} size={36} />
+          <PropertyThumb photoUrl={c.property.photoUrl ? resolveThumbnailUrl(c.property.photoUrl, 80) : null} size={40} />
           <View style={{ flex: 1, minWidth: 0 }}>
+            {/* The guest's name gets the whole first line. */}
             <Text style={[styles.name, !reason && styles.nameCalm]} numberOfLines={1}>
               {name}
             </Text>
             <Text style={[styles.meta, metaColor ? { color: metaColor } : null]} numberOfLines={1}>
-              {meta}
+              {(() => {
+                const day = stayDay(c.expectedCheckIn);
+                const word = day === s.today || day === s.tomorrow;
+                return <Text style={[styles.date, word && styles.dateWord]}>{day}</Text>;
+              })()}
+              {` · ${meta}`}
             </Text>
             {reason ? (
               <Text style={[styles.reason, { color: reason.color }]} numberOfLines={1}>
@@ -297,8 +293,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
             accessibilityRole="button"
             accessibilityLabel={`${action.label} · ${name}`}
           >
-            <Ionicons name="logo-whatsapp" size={16} color={colors.success} />
-            <Text style={styles.sendText}>{action.label}</Text>
+            <Ionicons name="logo-whatsapp" size={20} color={colors.success} />
           </Pressable>
         ) : null}
       </View>
@@ -352,7 +347,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
                 {list(views.needs, (c) =>
                   renderRow({
                     c: c,
-                    meta: [c.property.name, t.common.guestsCount(c.guestCount)].join(' · '),
+                    meta: [t.common.guestsCount(c.guestCount), c.property.name].join(' · '),
                     reason: deliveryLine(c),
                     action: { label: s.send, onPress: () => sendWhatsApp(c) },
                   }),
@@ -1038,28 +1033,22 @@ const styles = StyleSheet.create({
     paddingStart: spacing.md,
     minHeight: 56,
   },
-  date: {
-    width: 72,
-    fontFamily: fonts.mono,
-    fontSize: 12,
-    color: colors.inkMuted,
-  },
+  date: { fontFamily: fonts.mono, fontSize: 12, color: colors.inkMuted },
   dateWord: { fontFamily: undefined, fontWeight: '600', color: colors.ink },
   name: { fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.ink },
   nameCalm: { fontWeight: '500' },
   meta: { fontSize: 12, lineHeight: 16, color: colors.inkMuted },
   reason: { fontSize: 12, lineHeight: 16, fontWeight: '500', marginTop: 2 },
+  // Icon only, so the guest's name keeps the room; the label is read out.
   send: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    minHeight: 40,
-    paddingHorizontal: 12,
+    justifyContent: 'center',
+    width: 44,
+    height: 44,
     borderRadius: radius.sm,
     borderWidth: 1,
     borderColor: colors.success,
   },
-  sendText: { fontSize: 13, fontWeight: '600', color: colors.success },
 
   search: {
     flexDirection: 'row',
