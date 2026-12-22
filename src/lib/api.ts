@@ -751,6 +751,8 @@ export interface ReplyDraft {
   needsHost: string | null;
   forMessageId: string;
   at: string;
+  /** Automatic replies: when it goes to the guest by itself, unless stopped. */
+  sendAt?: string | null;
 }
 
 export type AllCheckIn = GuestCheckIn & {
@@ -1370,6 +1372,21 @@ export interface GuestThread {
   unreadCount: number;
   property: { id: string; name: string };
   reservation: { id: string; checkIn: string; checkOut: string; reservationCode: string | null } | null;
+  /** The last message was an automatic reply (list only). */
+  lastMessageByAssistant?: boolean;
+}
+
+/** Inbox settings. An older API leaves out what it doesn't know. */
+export interface MessagingSettings {
+  /** AI can be used right now (set up, within today's limit). */
+  aiAvailable: boolean;
+  /** AI is set up on the server at all: whether its switches are offered. */
+  aiConfigured?: boolean;
+  translateAvailable?: boolean;
+  /** A reply is prepared as each guest message arrives; the host sends it. */
+  replyDrafts?: boolean;
+  /** Simple questions from booked guests are answered without the host. */
+  autoReplies?: boolean;
 }
 
 export interface GuestMessage {
@@ -1381,6 +1398,8 @@ export interface GuestMessage {
   sentAt: string;
   /** Team member who replied from ReadyDar, when known. */
   sentByName: string | null;
+  /** Sent by itself (automatic replies). */
+  sentByAssistant?: boolean;
   /** A translation asked for earlier (Translate button), kept on the server. */
   translation?: MessageTranslation | null;
 }
@@ -1952,10 +1971,14 @@ export const api = {
       request<GuestThread[]>(`/messaging/threads${status !== 'all' ? `?status=${status}` : ''}`, { token }),
     getThread: (id: string, token: string) =>
       request<{ thread: GuestThread; messages: GuestMessage[]; draft?: ReplyDraft | null }>(`/messaging/threads/${id}`, { token }),
-    /** AI drafts a reply to the guest's latest message. Never sent by itself: the host checks it and presses send. */
+    /** AI drafts a reply to the guest's latest message; one asked for here is only sent by the host. */
     suggestReply: (id: string, token: string) => request<ReplyDraft>(`/messaging/threads/${id}/suggest-reply`, { method: 'POST', token }),
     /** Inbox settings; aiAvailable says whether the reply assistant is set up on the server. */
-    settings: (token: string) => request<{ aiAvailable: boolean; replyDrafts?: boolean; translateAvailable?: boolean }>('/messaging/settings', { token }),
+    settings: (token: string) => request<MessagingSettings>('/messaging/settings', { token }),
+    updateSettings: (changes: Partial<Pick<MessagingSettings, 'replyDrafts' | 'autoReplies'>>, token: string) =>
+      request<MessagingSettings>('/messaging/settings', { method: 'PATCH', body: changes, token }),
+    /** Stops an automatic reply before it leaves; it stays as a suggestion. */
+    cancelAutoReply: (id: string, token: string) => request<{ stopped: boolean }>(`/messaging/threads/${id}/cancel-auto-reply`, { method: 'POST', token }),
     /** A guest message in this language; a saved one comes back with no AI call. */
     translateMessage: (threadId: string, messageId: string, lang: string, token: string) =>
       request<MessageTranslation & { messageId: string }>(`/messaging/threads/${threadId}/messages/${messageId}/translate?lang=${lang}`, { method: 'POST', token }),

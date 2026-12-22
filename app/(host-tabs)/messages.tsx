@@ -8,11 +8,13 @@ import { ChannelMark } from '@/components/channel-mark';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, GuestThread, propertyCoverUrl } from '@/lib/api';
 import { PropertyThumb } from '@/components/host-ui';
+import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useMessagesStrings, providerName } from '@/lib/i18n/messages-strings';
 import { colors, radius, spacing, typography } from '@/theme';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { dateLocale } from '@/lib/calendar-visuals';
+import { rtlFlip } from '@/lib/rtl';
 
 type StatusFilter = 'all' | 'unread' | 'open';
 
@@ -29,7 +31,10 @@ export default function MessagesScreen() {
   const router = useRouter();
   const m = useMessagesStrings();
   const { canMessages, refreshUnread } = usePlanConsole();
+  const { isManager } = useHostAccess();
   const token = session?.accessToken;
+  // Automatic replies on or off; null hides the line (AI not set up, an older API, or team without access).
+  const [autoOn, setAutoOn] = useState<boolean | null>(null);
 
   const [status, setStatus] = useState<StatusFilter>('all');
   const [threads, setThreads] = useState<GuestThread[] | null>(null);
@@ -65,6 +70,17 @@ export default function MessagesScreen() {
       const timer = setInterval(load, LIST_POLL_MS);
       return () => clearInterval(timer);
     }, [load, refreshUnread]),
+  );
+
+  // Read again when coming back from its page.
+  useFocusEffect(
+    useCallback(() => {
+      if (!token || !canMessages || !isManager) return;
+      api.messaging
+        .settings(token)
+        .then((r) => setAutoOn(r.aiConfigured && r.autoReplies !== undefined ? r.autoReplies : null))
+        .catch(() => {});
+    }, [token, canMessages, isManager]),
   );
 
   async function onRefresh() {
@@ -106,6 +122,19 @@ export default function MessagesScreen() {
           onChange={changeStatus}
         />
       </View>
+
+      {autoOn !== null && (
+        <Pressable
+          onPress={() => router.push('/host/messages/auto-replies' as any)}
+          style={({ pressed }) => [styles.autoRow, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+        >
+          <Ionicons name="sparkles-outline" size={16} color={autoOn ? colors.primary : colors.inkMuted} />
+          <Text style={styles.autoTitle}>{m.auto.title}</Text>
+          <Text style={[styles.autoState, autoOn && { color: colors.primary }]}>{autoOn ? m.auto.on : m.auto.off}</Text>
+          <Ionicons name="chevron-forward" size={14} color={colors.inkFaint} style={rtlFlip} />
+        </Pressable>
+      )}
 
       {error && (
         <View style={{ paddingHorizontal: spacing.lg, marginTop: spacing.sm }}>
@@ -150,7 +179,7 @@ function ThreadRow({ thread, cover, onPress }: { thread: GuestThread; cover: str
   const locale = dateLocale(useLanguage().lang);
   const unread = thread.unreadCount > 0;
   const preview = thread.lastMessagePreview
-    ? `${thread.lastMessageSender === 'HOST' ? `${m.you}: ` : ''}${thread.lastMessagePreview}`
+    ? `${thread.lastMessageSender === 'HOST' ? `${thread.lastMessageByAssistant ? m.auto.assistant : m.you}: ` : ''}${thread.lastMessagePreview}`
     : '';
 
   return (
@@ -212,6 +241,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 4,
   },
+  autoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, marginHorizontal: spacing.lg, marginTop: spacing.xs },
+  autoTitle: { flex: 1, fontSize: 14, fontWeight: '500', color: colors.ink },
+  autoState: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
   list: { padding: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.xl },
   row: {
     flexDirection: 'row',

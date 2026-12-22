@@ -54,11 +54,13 @@ export default function ConversationScreen() {
   const [quickReplies, setQuickReplies] = useState<RenderedMessageTemplate[] | null>(null);
   const [showQuick, setShowQuick] = useState(false);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
-  // Reply assistant: a suggested answer to the guest's latest message, never sent by itself.
+  // Reply assistant: a suggested answer to the guest's latest message. Only one with a `sendAt` leaves by itself (automatic replies).
   const [aiAvailable, setAiAvailable] = useState(false);
   const [aiDraft, setAiDraft] = useState<ReplyDraft | null>(null);
   const [aiHiddenFor, setAiHiddenFor] = useState<string | null>(null);
   const [isSuggesting, setIsSuggesting] = useState(false);
+  /** The `sendAt` of the automatic reply already stopped, so each one is stopped once. */
+  const stoppedFor = useRef<string | null>(null);
   const [translateAvailable, setTranslateAvailable] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   /**
@@ -106,6 +108,8 @@ export default function ConversationScreen() {
         const kept = new Map(prev.filter((x) => x.translation).map((x) => [x.id, x.translation]));
         return res.messages.map((x) => (x.translation || !kept.has(x.id) ? x : { ...x, translation: kept.get(x.id) }));
       });
+      // Still pending here means an earlier stop didn't get through: let it be tried again.
+      stoppedFor.current = null;
       // A draft prepared when the guest wrote (host setting), while it still answers their latest message.
       setAiDraft((prev) => res.draft ?? (prev && res.messages[res.messages.length - 1]?.id === prev.forMessageId ? prev : null));
       setError(null);
@@ -139,6 +143,8 @@ export default function ConversationScreen() {
     if (!token || !id || isSuggesting) return;
     setIsSuggesting(true);
     try {
+      // They want another one: this one mustn't leave while it's being written.
+      if (!(await stopAutoReply(true))) return;
       setAiDraft(await api.messaging.suggestReply(id, token));
       setAiHiddenFor(null);
     } catch (err) {
@@ -161,8 +167,40 @@ export default function ConversationScreen() {
     }
   }
 
-  function applyAiDraft() {
+  /** The host takes over: the automatic reply must not leave while they write. False when it couldn't be stopped. */
+  async function stopAutoReply(quiet: boolean): Promise<boolean> {
+    if (!aiDraft?.sendAt || !token || !id) return true;
+    const pending = aiDraft;
+    setAiDraft({ ...pending, sendAt: null });
+    try {
+      const { stopped } = await api.messaging.cancelAutoReply(id, token);
+      if (!stopped) await load(); // it has just left: show it
+      else if (!quiet) toast.show(m.auto.stopped);
+      return stopped;
+    } catch (err) {
+      setAiDraft(pending);
+      toast.show(err instanceof ApiError ? err.message : m.actionError, 'error');
+      return false;
+    }
+  }
+
+  // A reply gets its time while the host is already writing (or hid it): stop it.
+  useEffect(() => {
+    if (!aiDraft?.sendAt || stoppedFor.current === aiDraft.sendAt) return;
+    if (!draft.trim() && aiHiddenFor !== aiDraft.forMessageId) return;
+    stoppedFor.current = aiDraft.sendAt;
+    void stopAutoReply(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiDraft, draft, aiHiddenFor]);
+
+  async function hideAiDraft() {
     if (!aiDraft) return;
+    // Hidden from view, it mustn't leave unseen: it stays on screen if it can't be stopped.
+    if (await stopAutoReply(false)) setAiHiddenFor(aiDraft.forMessageId);
+  }
+
+  async function applyAiDraft() {
+    if (!aiDraft || !(await stopAutoReply(true))) return;
     // Into the message box: the host reads it, can change it, and sends it themselves.
     setDraft(aiDraft.reply);
     setAiHiddenFor(aiDraft.forMessageId);
@@ -213,6 +251,7 @@ export default function ConversationScreen() {
     }
     setIsUploading(true);
     try {
+      if (!(await stopAutoReply(true))) return;
       const sent = await api.messaging.sendAttachment(
         id,
         { uri: asset.uri, name: asset.fileName ?? 'photo.jpg', type: asset.mimeType ?? 'image/jpeg' },
@@ -264,6 +303,8 @@ export default function ConversationScreen() {
     if (!token || !id) return;
     setIsActing(true);
     try {
+      // "No reply needed" doesn't stop it on the server.
+      if (!(await stopAutoReply(true))) return;
       if (kind === 'close') await api.messaging.close(id, token);
       else await api.messaging.noReplyNeeded(id, token);
       toast.show(kind === 'close' ? m.closedToast : m.noReplyToast);
@@ -364,8 +405,10 @@ export default function ConversationScreen() {
           <View style={styles.aiCard} accessibilityLabel={m.ai.title}>
             <View style={styles.aiHead}>
               <Ionicons name="sparkles-outline" size={14} color={colors.primary} />
-              <Text style={styles.aiTitle}>{m.ai.title}</Text>
-              <Pressable onPress={() => setAiHiddenFor(aiDraft.forMessageId)} hitSlop={10} accessibilityRole="button" accessibilityLabel={m.ai.dismiss}>
+              <Text style={styles.aiTitle}>
+                {aiDraft.sendAt ? m.auto.leavesAt(new Date(aiDraft.sendAt).toLocaleTimeString(dayLocale, { hour: '2-digit', minute: '2-digit' })) : m.ai.title}
+              </Text>
+              <Pressable onPress={hideAiDraft} hitSlop={10} accessibilityRole="button" accessibilityLabel={m.ai.dismiss}>
                 <Ionicons name="close" size={16} color={colors.inkFaint} />
               </Pressable>
             </View>
@@ -382,6 +425,11 @@ export default function ConversationScreen() {
               <Text style={styles.aiReply}>{aiDraft.reply}</Text>
             </ScrollView>
             <View style={styles.aiActions}>
+              {!!aiDraft.sendAt && (
+                <Pressable onPress={() => void stopAutoReply(false)} style={styles.aiAnother} accessibilityRole="button">
+                  <Text style={styles.aiAnotherText}>{m.auto.dontSend}</Text>
+                </Pressable>
+              )}
               <Pressable onPress={applyAiDraft} style={styles.aiUse} accessibilityRole="button">
                 <Text style={styles.aiUseText}>{m.ai.use}</Text>
               </Pressable>
@@ -390,7 +438,7 @@ export default function ConversationScreen() {
                 <Text style={styles.aiAnotherText}>{isSuggesting ? m.ai.suggesting : m.ai.another}</Text>
               </Pressable>
             </View>
-            <Text style={styles.aiNote}>{m.ai.note}</Text>
+            <Text style={styles.aiNote}>{aiDraft.sendAt ? m.auto.leavesNote : m.ai.note}</Text>
           </View>
         )}
         {aiAvailable && !thread.isClosed && guestSpokeLast && !showAiDraft && !draft.trim() && (
@@ -505,7 +553,7 @@ function Bubble({
           </View>
         )}
         <Text style={[styles.bubbleMeta, mine && { color: 'rgba(255,255,255,0.75)' }]}>
-          {mine && msg.sentByName ? `${msg.sentByName} · ` : ''}
+          {mine && msg.sentByAssistant ? `${m.auto.assistant} · ` : mine && msg.sentByName ? `${msg.sentByName} · ` : ''}
           {new Date(msg.sentAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
         </Text>
         {msg.sender === 'GUEST' && !!msg.body?.trim() && (saved || canTranslate) && (
