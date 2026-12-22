@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, StyleSheet, Pressable, Alert } from 'react-native';
+import { View, StyleSheet, Pressable, Alert, ActivityIndicator } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text, TextInput } from '@/components/text';
 import { Card, Checkbox } from '@/components/ui';
@@ -82,6 +82,7 @@ export function ReviewCard({
   review,
   token,
   canReply,
+  canSuggest = false,
   canReviewGuest,
   onPatch,
   showProperty = true,
@@ -89,6 +90,8 @@ export function ReviewCard({
   review: GuestReview;
   token: string;
   canReply: boolean;
+  /** AI drafts of the public reply (Pro and hostel plans). */
+  canSuggest?: boolean;
   canReviewGuest: boolean;
   onPatch: (patch: Partial<GuestReview>) => void;
   showProperty?: boolean;
@@ -100,6 +103,9 @@ export function ReviewCard({
   const [isReplying, setIsReplying] = useState(false);
   const [draft, setDraft] = useState('');
   const [isPosting, setIsPosting] = useState(false);
+  const [isSuggesting, setIsSuggesting] = useState(false);
+  // The last suggestion as it came: the box differs from it once the host edits.
+  const [suggested, setSuggested] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const score10 = scoreOutOf10(review);
   const channel = providerName(review.platform);
@@ -111,9 +117,36 @@ export function ReviewCard({
   const privateText = translated ? tr!.privateText || review.privateText : review.privateText;
   const responseText = translated ? tr!.responseText || review.responseText : review.responseText;
 
+  /** An AI draft in the box, for the host to read and change before posting. */
+  function suggestReply() {
+    if (isSuggesting || isPosting) return;
+    const typed = draft.trim();
+    if (typed && typed !== suggested?.trim()) {
+      Alert.alert(r.suggestReplace, undefined, [
+        { text: r.cancel, style: 'cancel' },
+        { text: r.suggestReplaceYes, onPress: () => void writeSuggestion() },
+      ]);
+      return;
+    }
+    void writeSuggestion();
+  }
+
+  async function writeSuggestion() {
+    setIsSuggesting(true);
+    try {
+      const res = await api.guestReviews.suggestReply(review.id, lang, token);
+      setDraft(res.reply);
+      setSuggested(res.reply);
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : r.suggestError, 'error');
+    } finally {
+      setIsSuggesting(false);
+    }
+  }
+
   function postReply() {
     const text = draft.trim();
-    if (!text || isPosting) return;
+    if (!text || isPosting || isSuggesting) return;
     Alert.alert(r.replyConfirm(channel), undefined, [
       { text: r.cancel, style: 'cancel' },
       {
@@ -216,13 +249,32 @@ export function ReviewCard({
               placeholderTextColor={colors.inkFaint}
               multiline
               maxLength={2000}
-              autoFocus
-              style={styles.textArea}
+              // With suggestions on offer the keyboard would hide the button.
+              autoFocus={!canSuggest}
+              editable={!isSuggesting}
+              style={[styles.textArea, suggested !== null && { minHeight: 160 }, isSuggesting && { opacity: 0.5 }]}
               textAlignVertical="top"
             />
+            {suggested !== null && <Text style={[typography.caption, { marginTop: 6 }]}>{r.suggestHint}</Text>}
+            {canSuggest && (
+              <Pressable
+                onPress={suggestReply}
+                disabled={isSuggesting || isPosting}
+                style={({ pressed }) => [styles.suggest, (pressed || isSuggesting || isPosting) && { opacity: 0.6 }]}
+                accessibilityRole="button"
+                accessibilityState={{ busy: isSuggesting, disabled: isSuggesting || isPosting }}
+              >
+                {isSuggesting ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Ionicons name="sparkles-outline" size={15} color={colors.primary} />
+                )}
+                <Text style={styles.pillText}>{isSuggesting ? r.suggesting : draft.trim() ? r.suggestAgain : r.suggestReply}</Text>
+              </Pressable>
+            )}
             <View style={styles.formActions}>
               <Button label={r.cancel} onPress={() => setIsReplying(false)} variant="outline" style={{ flex: 1 }} />
-              <Button label={r.replyPost} onPress={postReply} loading={isPosting} disabled={!draft.trim()} style={{ flex: 1 }} />
+              <Button label={r.replyPost} onPress={postReply} loading={isPosting} disabled={!draft.trim() || isSuggesting} style={{ flex: 1 }} />
             </View>
           </View>
         ) : (
@@ -394,6 +446,19 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.primaryLight,
+  },
+  suggest: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    minHeight: 44,
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.primaryLight,
+    backgroundColor: colors.successBg,
   },
   pillText: { fontSize: 13, fontWeight: '600', color: colors.primary },
   textArea: {

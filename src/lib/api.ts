@@ -2014,6 +2014,9 @@ export const api = {
     /** Translate up to 20 reviews into `lang` (Pro); stored translations are reused. */
     translate: (reviewIds: string[], lang: string, token: string) =>
       request<ReviewTranslation[]>('/guest-reviews/translations', { method: 'POST', body: { reviewIds, lang }, token }),
+    /** An AI draft of the public reply (Pro; not stored or sent): `lang` is used only when the review has no text. */
+    suggestReply: (id: string, lang: string, token: string) =>
+      request<{ reply: string }>(`/guest-reviews/${id}/reply-suggestion`, { method: 'POST', body: { lang }, token }),
     /** Public reply on the channel — once, can't be edited afterwards. */
     reply: (id: string, reply: string, token: string) =>
       request<{ id: string; responseText: string | null; respondedAt: string | null }>(`/guest-reviews/${id}/reply`, {

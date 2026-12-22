@@ -379,6 +379,7 @@ export default function ReviewsScreen() {
                     review={item}
                     token={token!}
                     canReply={mayReply && !!item.canReply}
+                    canSuggest={!!ai?.available && onDemand}
                     canReviewGuest={mayReply && !!item.canReviewGuest}
                     onPatch={(patch) => patchReview(item.id, patch)}
                   />

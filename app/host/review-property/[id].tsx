@@ -404,6 +404,7 @@ export default function ReviewPropertyScreen() {
                   token={token!}
                   showProperty={false}
                   canReply={mayReply && !!item.canReply}
+                  canSuggest={!!state?.available && onDemand}
                   canReviewGuest={mayReply && !!item.canReviewGuest}
                   onPatch={(patch) => setReviews((prev) => prev?.map((x) => (x.id === item.id ? { ...x, ...patch } : x)) ?? prev)}
                 />
