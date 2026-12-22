@@ -172,11 +172,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /** Patches fields on the current session's user without a full re-login. */
   const updateSessionUser = useCallback((patch: Partial<AuthUser>) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, user: { ...prev.user, ...patch } };
-      writeStoredSession(next);
-      return next;
+    setSession((prev) => (prev ? { ...prev, user: { ...prev.user, ...patch } } : prev));
+    // Onto the stored pair, never the one in React state: a silent refresh
+    // rotates the tokens without touching `session`, and writing the old
+    // refresh token back signed the host out at the next refresh.
+    void readStoredSession().then((stored) => {
+      if (stored) return writeStoredSession({ ...stored, user: { ...stored.user, ...patch } });
     });
   }, []);
 

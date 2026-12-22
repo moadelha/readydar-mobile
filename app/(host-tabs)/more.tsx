@@ -21,6 +21,7 @@ import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { useDeskStrings } from '@/lib/i18n/desk-strings';
 import { rtlFlip } from '@/lib/rtl';
 import { useNavStrings } from '@/lib/i18n/nav-strings';
+import { useSettingsStrings } from '@/lib/i18n/settings-strings';
 
 type Entry = { icon: string; photo?: string | null; label: string; description: string; path: string; visible: boolean; badge?: { label: string; tone: Tone } | null };
 
@@ -43,6 +44,7 @@ export default function MoreScreen() {
   const { session } = useAuth();
   const ls = useListStrings();
   const ns = useNavStrings();
+  const ss = useSettingsStrings();
   /** Apartment hosts' places, for Your places (the Properties tab is gone). */
   const [places, setPlaces] = useState<{ id: string; name: string; photo: string | null }[]>([]);
   /** Counts for the header and the badges; each one is optional, so a failure just hides it. */
@@ -150,7 +152,7 @@ export default function MoreScreen() {
       title: ls.account,
       items: [
         { icon: 'card-outline', label: planStrings.title, description: planStrings.menuDesc, path: '/host/plan', visible: isManager && !NO_SELLING },
-        { icon: 'person-outline', label: ls.profileLang, description: ls.profileLangDesc, path: '/host/profile', visible: true },
+        { icon: 'settings-outline', label: ss.title, description: ss.menuDesc, path: '/host/profile', visible: true },
       ],
     },
   ];

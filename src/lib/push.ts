@@ -63,6 +63,33 @@ async function ensurePermission(prompt: Prompt): Promise<boolean> {
   return (await Notifications.requestPermissionsAsync()).granted;
 }
 
+/** Android 13+ only shows the permission prompt once a channel exists. */
+async function ensureChannel() {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync('default', {
+    name: 'ReadyDar',
+    importance: Notifications.AndroidImportance.HIGH,
+    lightColor: '#033E35',
+  });
+}
+
+/** `off`: the phone can still be asked. `blocked`: refused, only the phone's settings can turn them on. */
+export type PushState = 'on' | 'off' | 'blocked';
+
+export async function pushState(): Promise<PushState> {
+  const p = await Notifications.getPermissionsAsync();
+  return p.granted ? 'on' : p.canAskAgain ? 'off' : 'blocked';
+}
+
+/** The host asked for them in Settings: straight to the phone's own question, whatever they answered before. */
+export async function turnOnPush(accessToken: string, prompt: Prompt): Promise<boolean> {
+  if (!pushSupported) return false;
+  await ensureChannel();
+  if (!(await Notifications.requestPermissionsAsync()).granted) return false;
+  await registerPushForSession(accessToken, prompt);
+  return true;
+}
+
 /**
  * Saves this phone for the signed-in user. Safe to call on every launch:
  * the API upserts, which also keeps the token pointing at whoever is
@@ -70,14 +97,7 @@ async function ensurePermission(prompt: Prompt): Promise<boolean> {
  */
 export async function registerPushForSession(accessToken: string, prompt: Prompt) {
   if (!pushSupported || !Device.isDevice) return; // simulators can't receive pushes
-  // Android 13+ only shows the permission prompt once a channel exists.
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'ReadyDar',
-      importance: Notifications.AndroidImportance.HIGH,
-      lightColor: '#033E35',
-    });
-  }
+  await ensureChannel();
   if (!(await ensurePermission(prompt))) return;
   const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
   const { data: pushToken } = await Notifications.getExpoPushTokenAsync({ projectId });

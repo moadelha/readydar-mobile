@@ -26,8 +26,6 @@ const en = {
   toAnswer: (n: number) => `${n} to answer`,
   cleaners: 'Cleaners',
   cleanersDesc: 'Who cleans each property, on WhatsApp',
-  profileLang: 'Profile & language',
-  profileLangDesc: 'Your account, language, notifications, log out',
 };
 
 type Strings = typeof en;
@@ -56,8 +54,6 @@ const fr: Strings = {
   toAnswer: (n) => `${n} à répondre`,
   cleaners: 'Agents d’entretien',
   cleanersDesc: 'Qui nettoie chaque logement, sur WhatsApp',
-  profileLang: 'Profil et langue',
-  profileLangDesc: 'Votre compte, la langue, les notifications, déconnexion',
 };
 
 const ar: Strings = {
@@ -84,8 +80,6 @@ const ar: Strings = {
   toAnswer: (n) => `${n} للرد`,
   cleaners: 'عمال النظافة',
   cleanersDesc: 'من ينظف كل عقار، عبر واتساب',
-  profileLang: 'الملف الشخصي واللغة',
-  profileLangDesc: 'حسابك، اللغة، الإشعارات، تسجيل الخروج',
 };
 
 export function useListStrings(): Strings {

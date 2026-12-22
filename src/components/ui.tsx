@@ -19,9 +19,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 // header helpers from here the same way.
 import { HeaderHeightContext, HeaderShownContext } from '@react-navigation/elements';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { appearancePref, colors, elevation, radius, spacing, typography } from '@/theme';
-import { AppearancePref, setAppearancePref } from '@/lib/appearance';
-import { useLanguage, Lang } from '@/lib/i18n/language-context';
+import { colors, elevation, radius, spacing, typography } from '@/theme';
+import { useLanguage } from '@/lib/i18n/language-context';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { downloadAndShare } from '@/lib/files';
 import { DURATIONS, EASING, useEntrance, usePressScale } from '@/lib/motion';
@@ -342,51 +341,6 @@ export function TabIcon({
     <Animated.View style={{ transform: [{ scale }] }}>
       <Ionicons name={name} size={size} color={focused ? colors.primary : colors.inkMuted} />
     </Animated.View>
-  );
-}
-
-const LANGUAGE_OPTIONS: { value: Lang; label: string }[] = [
-  { value: 'EN', label: 'English' },
-  { value: 'FR', label: 'Français' },
-  { value: 'AR', label: 'العربية' },
-];
-
-/** Drop this into any profile/settings screen to let the host or cleaner pick their language. */
-export function LanguagePicker() {
-  const { lang, setLang, t } = useLanguage();
-  return (
-    <View>
-      <Text style={styles.fieldLabel}>{t.common.language}</Text>
-      <SegmentedControl value={lang} onChange={setLang} options={LANGUAGE_OPTIONS} />
-    </View>
-  );
-}
-
-/**
- * System / Light / Dark. The palette is fixed for each run of the app (see
- * src/lib/appearance.ts), so picking a different one restarts the app.
- */
-export function AppearancePicker() {
-  const { t } = useLanguage();
-  const [value, setValue] = useState<AppearancePref>(appearancePref);
-  return (
-    <View style={{ marginTop: spacing.md }}>
-      <Text style={styles.fieldLabel}>{t.common.appearance}</Text>
-      <SegmentedControl
-        value={value}
-        onChange={(next) => {
-          if (next === value) return;
-          setValue(next);
-          // Let the selection settle visibly before the restart.
-          setTimeout(() => setAppearancePref(next), DURATIONS.base);
-        }}
-        options={[
-          { value: 'system', label: t.common.appearanceSystem },
-          { value: 'light', label: t.common.appearanceLight },
-          { value: 'dark', label: t.common.appearanceDark },
-        ]}
-      />
-    </View>
   );
 }
 

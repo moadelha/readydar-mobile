@@ -1678,7 +1678,8 @@ export const api = {
     /** Starts account deletion (support completes it within 30 days) — see DeleteAccountLink. */
     requestDeletion: (token: string) =>
       request<{ requestedAt: string; alreadyRequested: boolean }>('/users/me/deletion-request', { method: 'POST', token }),
-    updateProfile: (payload: { email?: string; phone?: string | null }, token: string) =>
+    /** A new email needs `currentPassword` and only takes effect once its confirmation link is opened. */
+    updateProfile: (payload: { email?: string; phone?: string | null; currentPassword?: string }, token: string) =>
       request<AuthUser>('/users/me/profile', { method: 'PATCH', body: payload, token }),
     changePassword: (payload: { currentPassword: string; newPassword: string }, token: string) =>
       request<{ success: boolean }>('/users/me/password', { method: 'PATCH', body: payload, token }),
