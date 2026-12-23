@@ -1385,8 +1385,15 @@ export interface MessagingSettings {
   translateAvailable?: boolean;
   /** A reply is prepared as each guest message arrives; the host sends it. */
   replyDrafts?: boolean;
-  /** Simple questions from booked guests are answered without the host. */
-  autoReplies?: boolean;
+  /** Properties on a channel, and how many answer simple questions by themselves. */
+  autoReplyProperties?: { on: number; total: number };
+}
+
+/** One property's automatic-replies switch. */
+export interface AutoReplyProperty {
+  id: string;
+  name: string;
+  on: boolean;
 }
 
 export interface GuestMessage {
@@ -1975,8 +1982,12 @@ export const api = {
     suggestReply: (id: string, token: string) => request<ReplyDraft>(`/messaging/threads/${id}/suggest-reply`, { method: 'POST', token }),
     /** Inbox settings; aiAvailable says whether the reply assistant is set up on the server. */
     settings: (token: string) => request<MessagingSettings>('/messaging/settings', { token }),
-    updateSettings: (changes: Partial<Pick<MessagingSettings, 'replyDrafts' | 'autoReplies'>>, token: string) =>
+    updateSettings: (changes: Pick<MessagingSettings, 'replyDrafts'>, token: string) =>
       request<MessagingSettings>('/messaging/settings', { method: 'PATCH', body: changes, token }),
+    /** The automatic-replies switch of each property connected to a channel. */
+    autoReplyProperties: (token: string) => request<AutoReplyProperty[]>('/messaging/auto-replies', { token }),
+    setAutoReplies: (propertyIds: string[], on: boolean, token: string) =>
+      request<AutoReplyProperty[]>('/messaging/auto-replies', { method: 'PATCH', body: { propertyIds, on }, token }),
     /** Stops an automatic reply before it leaves; it stays as a suggestion. */
     cancelAutoReply: (id: string, token: string) => request<{ stopped: boolean }>(`/messaging/threads/${id}/cancel-auto-reply`, { method: 'POST', token }),
     /** A guest message in this language; a saved one comes back with no AI call. */

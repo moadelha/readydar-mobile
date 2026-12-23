@@ -33,8 +33,8 @@ export default function MessagesScreen() {
   const { canMessages, refreshUnread } = usePlanConsole();
   const { isManager } = useHostAccess();
   const token = session?.accessToken;
-  // Automatic replies on or off; null hides the line (AI not set up, an older API, or team without access).
-  const [autoOn, setAutoOn] = useState<boolean | null>(null);
+  // How many properties answer by themselves; null hides the line (AI not set up, or team without access).
+  const [auto, setAuto] = useState<{ on: number; total: number } | null>(null);
 
   const [status, setStatus] = useState<StatusFilter>('all');
   const [threads, setThreads] = useState<GuestThread[] | null>(null);
@@ -78,7 +78,7 @@ export default function MessagesScreen() {
       if (!token || !canMessages || !isManager) return;
       api.messaging
         .settings(token)
-        .then((r) => setAutoOn(r.aiConfigured && r.autoReplies !== undefined ? r.autoReplies : null))
+        .then((r) => setAuto(r.aiConfigured && r.autoReplyProperties ? r.autoReplyProperties : null))
         .catch(() => {});
     }, [token, canMessages, isManager]),
   );
@@ -123,15 +123,17 @@ export default function MessagesScreen() {
         />
       </View>
 
-      {autoOn !== null && (
+      {auto && (
         <Pressable
           onPress={() => router.push('/host/messages/auto-replies' as any)}
           style={({ pressed }) => [styles.autoRow, pressed && { opacity: 0.6 }]}
           accessibilityRole="button"
         >
-          <Ionicons name="sparkles-outline" size={16} color={autoOn ? colors.primary : colors.inkMuted} />
+          <Ionicons name="sparkles-outline" size={16} color={auto.on ? colors.primary : colors.inkMuted} />
           <Text style={styles.autoTitle}>{m.auto.title}</Text>
-          <Text style={[styles.autoState, autoOn && { color: colors.primary }]}>{autoOn ? m.auto.on : m.auto.off}</Text>
+          <Text style={[styles.autoState, auto.on > 0 && { color: colors.primary }]}>
+            {auto.on === 0 ? m.auto.off : auto.on === auto.total ? m.auto.on : m.auto.some(auto.on, auto.total)}
+          </Text>
           <Ionicons name="chevron-forward" size={14} color={colors.inkFaint} style={rtlFlip} />
         </Pressable>
       )}
