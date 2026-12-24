@@ -5,12 +5,14 @@ import { Text } from '@/components/text';
 import { Screen, TextField, Chip, ErrorBanner, SkeletonListItem } from '@/components/ui';
 import { Button } from '@/components/Button';
 import { AmountLine } from '@/components/desk-ui';
+import { CashEntries } from '@/components/cash-entries';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CashMethod, StayBalance, StayRef } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
 import { useLargeTitle } from '@/lib/large-title';
 import { useToast } from '@/lib/toast';
+import { useHostAccess } from '@/lib/access';
 import { dateLocale } from '@/lib/calendar-visuals';
 import { colors, radius, spacing, typography } from '@/theme';
 
@@ -29,6 +31,7 @@ export default function PayScreen() {
   const { t, lang } = useLanguage();
   const s = useDeskStrings();
   const toast = useToast();
+  const { has } = useHostAccess();
   const params = useLocalSearchParams<{ reservationId?: string; checkInId?: string; name?: string }>();
   const ref: StayRef | null = params.reservationId
     ? { reservationId: params.reservationId }
@@ -139,15 +142,17 @@ export default function PayScreen() {
             {balance.entries.length > 0 && (
               <View style={{ marginTop: spacing.xl }}>
                 <Text style={[typography.h3, { marginBottom: spacing.sm }]}>{s.earlierPayments}</Text>
-                <View style={styles.card}>
-                  {balance.entries.map((e) => (
-                    <AmountLine
-                      key={e.id}
-                      label={`${new Date(e.createdAt).toLocaleDateString(locale, { day: 'numeric', month: 'short' })} · ${s.methods[e.method]} · ${e.createdByName}`}
-                      value={`${e.direction === 'OUT' ? '−' : ''}${formatMad(e.amount, lang)}`}
-                    />
-                  ))}
-                </View>
+                <CashEntries
+                  entries={balance.entries.map((e) => ({
+                    ...e,
+                    title: s.methods[e.method],
+                    meta: `${new Date(e.createdAt).toLocaleDateString(locale, { day: 'numeric', month: 'short' })} · ${e.createdByName}`,
+                    canCancel: e.canCancel && has('CASH_DESK'),
+                  }))}
+                  token={session?.accessToken ?? ''}
+                  cancelLabel={s.cancelPayment}
+                  onCancelled={load}
+                />
               </View>
             )}
           </>

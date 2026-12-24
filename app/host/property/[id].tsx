@@ -39,6 +39,8 @@ import { useLanguage } from '@/lib/i18n/language-context';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { useHostAccess } from '@/lib/access';
 import { PropertyDetails } from '@/components/property-details';
+import { PropertyFinance } from '@/components/property-finance';
+import { useFinanceStrings } from '@/lib/i18n/finance-strings';
 import { ChannelMark } from '@/components/channel-mark';
 import * as ImagePicker from 'expo-image-picker';
 
@@ -65,7 +67,7 @@ const STATUS_DOT: Record<PropertyStatus, string> = {
  */
 const COVER_HEIGHT = 232;
 
-type Tab = 'overview' | 'checkins' | 'info';
+type Tab = 'overview' | 'checkins' | 'info' | 'finance';
 
 /** Dot and label colour for each check-in's status in the compact rows. */
 const STAY_TONE: Record<string, string> = {
@@ -121,6 +123,7 @@ export default function PropertyDetailScreen() {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const { isManager, has } = useHostAccess();
+  const fin = useFinanceStrings();
   const canCheckins = has('CHECKINS');
   const canExpenses = has('EXPENSES');
   const canCleaningReports = has('CLEANING_REPORTS');
@@ -682,6 +685,7 @@ export default function PropertyDetailScreen() {
             ['overview', t.propertyDetail.tabs.overview],
             ...(canCheckins ? [['checkins', t.propertyDetail.tabs.checkIns]] : []),
             ['info', t.propertyDetail.tabs.info],
+            ...(has('REPORTS') ? [['finance', fin.tab]] : []),
           ] as [Tab, string][]).map(([key, label]) => (
             <Pressable
               key={key}
@@ -1179,6 +1183,8 @@ export default function PropertyDetailScreen() {
         )}
         </>
         )}
+
+        {tab === 'finance' && has('REPORTS') && <PropertyFinance propertyId={property.id} token={session?.accessToken ?? ''} />}
 
         {tab === 'info' && (
         <>

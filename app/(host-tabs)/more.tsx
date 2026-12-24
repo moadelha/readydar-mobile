@@ -134,7 +134,7 @@ export default function MoreScreen() {
         // On Pro (and for hostels) Expenses isn't a tab — see (host-tabs)/_layout.tsx.
         { icon: 'receipt-outline', label: t.tabsHost.expenses, description: ms.expensesDesc, path: '/expenses', visible: (canMessages || isHostel) && has('EXPENSES') },
         // Hostels: the same two open from the Desk's shortcuts (the bed plan is their Calendar tab).
-        { icon: 'wallet-outline', label: ds.cash, description: ds.cashIntro, path: '/host/cash', visible: isHostel && has('CALENDAR') && has('REPORTS') },
+        { icon: 'wallet-outline', label: ds.cash, description: ds.cashIntro, path: '/host/cash', visible: isHostel && has('CASH_DESK') },
         { icon: 'cafe-outline', label: ds.activities, description: ds.actIntro, path: '/host/activities', visible: isHostel && has('CALENDAR') },
       ],
     },

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Alert, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Alert, AppState, Platform } from 'react-native';
 import { useFocusEffect, useRouter, Redirect } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Text } from '@/components/text';
+import { Text, TextInput } from '@/components/text';
 import { Screen, ErrorBanner, SkeletonListItem } from '@/components/ui';
 import { setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
@@ -16,11 +16,15 @@ import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
 import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { QuickAction } from '@/components/desk-ui';
+import { StaySheet } from '@/components/stay-sheet';
+import { clearDeskCache, readDeskCache, writeDeskCache } from '@/lib/desk-cache';
+import { findStays } from '@/lib/desk-search';
 import { addDaysIso, dateLocale, todayIso } from '@/lib/calendar-visuals';
 import { collapseRoomGroups, guestNameOf, propertyDay, stayRef, unitLabel } from '@/lib/hostel';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { formatDay } from '@/lib/dates';
 import { useToast } from '@/lib/toast';
+import { rtlFlip } from '@/lib/rtl';
 import { colors, fonts, radius, spacing, typography } from '@/theme';
 import {
   ARRIVAL_GROUPS,
@@ -40,6 +44,9 @@ import {
   type BedState,
   type NextStep,
 } from '@/lib/desk-day';
+
+/** How often the open Desk asks for the latest list (paused in the background). */
+const REFRESH_MS = 60_000;
 
 type Action = 'CHECK_IN' | 'CHECK_OUT' | 'UNDO_CHECK_IN' | 'UNDO_CHECK_OUT';
 
@@ -72,7 +79,7 @@ export default function DeskScreen() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [board, setBoard] = useState<HousekeepingBoard | null>(null);
   const rd = useRedesignStrings().desk;
-  const canPay = has('REPORTS');
+  const canPay = has('CASH_DESK');
   /** What each open stay still owes at the desk; null = unknown (no money access, or not loaded). */
   const [dues, setDues] = useState<Map<string, number> | null>(null);
   const [loadedAt, setLoadedAt] = useState(0);
@@ -82,39 +89,124 @@ export default function DeskScreen() {
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const duesSeq = useRef(0);
+  /** Set when the list on screen isn't fresh: the phone's saved copy, or a refresh that failed. */
+  const [stale, setStale] = useState<{ at: number; why: 'saved' | 'offline' | 'failed' } | null>(null);
+  const [query, setQuery] = useState('');
+  const [opened, setOpened] = useState<{ stay: CalendarEvent; extend?: boolean } | null>(null);
+  const userId = session?.user.id;
+  const live = useRef({ properties: [] as Property[], goodAt: 0, loads: 0, acts: 0, acting: 0, mounted: true, failed: null as 'offline' | 'failed' | null });
+  useEffect(() => {
+    const l = live.current;
+    l.mounted = true;
+    return () => {
+      l.mounted = false;
+    };
+  }, []);
 
-  const load = useCallback(async () => {
+  // Open on the phone's saved copy of today while the fresh list loads.
+  useEffect(() => {
+    if (!userId) return;
+    readDeskCache(userId, todayIso()).then((saved) => {
+      if (!saved || !live.current.mounted || live.current.goodAt) return;
+      live.current.goodAt = saved.savedAt;
+      setProperties(saved.properties);
+      setEvents(saved.events);
+      setBoard(saved.board);
+      // The request may already have failed (no network fails at once).
+      setStale({ at: saved.savedAt, why: live.current.failed ?? 'saved' });
+      setError(null);
+      setIsLoading(false);
+    });
+  }, [userId]);
+
+  const load = useCallback(async (quiet = false) => {
     if (!session) return;
-    setError(null);
+    const l = live.current;
+    // A timer tick never piles on a request still running, or on a check-in being saved.
+    if (quiet && (l.loads > 0 || l.acting > 0)) return;
+    const acts = l.acts;
+    let again = false;
+    l.loads++;
+    if (!quiet) setError(null);
     try {
       // A day either side: each property's "today" follows its own zone,
       // which can be a day off the phone's.
       const today = todayIso();
       const [list, cal, hk] = await Promise.all([
-        api.properties.listMine(session.accessToken),
+        quiet && l.properties.length ? l.properties : api.properties.listMine(session.accessToken),
         api.properties.getCalendar(addDaysIso(today, -1), addDaysIso(today, 1), session.accessToken),
         // Only the summary uses it: the desk works without.
         api.housekeeping.board(session.accessToken).catch(() => null),
       ]);
+      if (!l.mounted) return;
+      l.properties = list;
+      // Someone was checked in or out while this was loading: it may not include it. Ask again.
+      if (acts !== l.acts) {
+        again = true;
+        return;
+      }
+      const now = Date.now();
+      l.goodAt = now;
+      l.failed = null;
       setProperties(list);
       setEvents(cal);
-      setBoard(hk);
-      setLoadedAt(Date.now());
+      // A failed rooms call keeps the last known beds.
+      setBoard((prev) => hk ?? prev);
+      setLoadedAt(now);
+      setStale(null);
+      setError(null);
+      writeDeskCache(session.user.id, today, now, { properties: list, events: cal, board: hk });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : s.loadError);
+      if (!l.mounted) return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        // No longer allowed to see the guests: neither here nor in the saved copy.
+        l.goodAt = 0;
+        setEvents([]);
+        setBoard(null);
+        setStale(null);
+        setError(err.message);
+        clearDeskCache();
+        return;
+      }
+      l.failed = err instanceof ApiError ? 'failed' : 'offline';
+      // With a list on screen, keep it and say how old it is.
+      if (l.goodAt) setStale({ at: l.goodAt, why: l.failed });
+      else setError(err instanceof ApiError ? err.message : s.loadError);
     } finally {
-      setIsLoading(false);
-      setRefreshing(false);
+      l.loads--;
+      if (l.mounted) {
+        setIsLoading(false);
+        setRefreshing(false);
+        if (again) loadRef.current(true);
+      }
     }
   }, [session, s]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
+  // Fresh on arrival, then every minute while the Desk is on screen, and at once when the app comes back.
   useFocusEffect(
     useCallback(() => {
       load();
+      const tick = () => loadRef.current(true);
+      let timer: ReturnType<typeof setInterval> | null = setInterval(tick, REFRESH_MS);
+      const sub = AppState.addEventListener('change', (state) => {
+        if (state === 'active') {
+          tick();
+          if (!timer) timer = setInterval(tick, REFRESH_MS);
+        } else if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+      });
+      return () => {
+        if (timer) clearInterval(timer);
+        sub.remove();
+      };
     }, [load]),
   );
 
-  const { arrivals, departures } = useMemo(() => {
+  const { stays, arrivals, departures } = useMemo(() => {
     const dayOf = new Map(properties.map((p) => [p.id, propertyDay(p.timezone)]));
     const stays = collapseRoomGroups(
       events.filter(
@@ -130,6 +222,7 @@ export default function DeskScreen() {
     const byPending = (done: (e: CalendarEvent) => boolean) => (a: CalendarEvent, b: CalendarEvent) =>
       Number(done(a)) - Number(done(b)) || guestNameOf(a).localeCompare(guestNameOf(b));
     return {
+      stays,
       arrivals: stays.filter((e) => e.date.slice(0, 10) === todayOf(e)).sort(byPending((e) => !!e.checkedInAt)),
       departures: stays.filter((e) => e.endDate.slice(0, 10) === todayOf(e)).sort(byPending((e) => !!e.checkedOutAt)),
     };
@@ -159,7 +252,8 @@ export default function DeskScreen() {
   );
   const openKey = openStays.map(stayKey).join(',');
   useEffect(() => {
-    if (!session || !canPay) {
+    // Nothing asked for the saved copy: an old balance could send a guest away unpaid.
+    if (!session || !canPay || !loadedAt) {
       setDues(null);
       return;
     }
@@ -217,6 +311,8 @@ export default function DeskScreen() {
   async function act(e: CalendarEvent, action: Action) {
     if (!session) return;
     setBusyId(`${e.id}:${action}`);
+    live.current.acting++;
+    live.current.acts++;
     try {
       const res = await api.frontDesk.status({ ...stayRef(e), action }, session.accessToken);
       // Every row of the booking moves together (the API updates them all).
@@ -230,6 +326,8 @@ export default function DeskScreen() {
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : s.actionError, 'error');
     } finally {
+      live.current.acting--;
+      live.current.acts++;
       setBusyId(null);
     }
   }
@@ -251,6 +349,8 @@ export default function DeskScreen() {
   async function checkOutAll(list: CalendarEvent[]) {
     if (!session || bulkBusy) return;
     setBulkBusy(true);
+    live.current.acting++;
+    live.current.acts++;
     let done = 0;
     for (const e of list) {
       try {
@@ -265,6 +365,8 @@ export default function DeskScreen() {
         // Counted below.
       }
     }
+    live.current.acting--;
+    live.current.acts++;
     setBulkBusy(false);
     toast.show(done === list.length ? ds.checkOutAllDone(done) : ds.checkOutAllSome(done, list.length), done === list.length ? undefined : 'error');
   }
@@ -338,17 +440,19 @@ export default function DeskScreen() {
 
     return (
       <View style={styles.rowWrap}>
-        <View style={styles.rowTop}>
-          <Text style={styles.name} numberOfLines={1}>
-            {guestNameOf(e)}
-          </Text>
-          {at !== null ? <Text style={[styles.time, info.late && { color: colors.dangerStrong }]}>{clockText(at)}</Text> : null}
-        </View>
-        {meta ? (
-          <Text style={styles.meta} numberOfLines={2}>
-            {meta}
-          </Text>
-        ) : null}
+        <Pressable onPress={() => setOpened({ stay: e })} accessibilityRole="button" accessibilityLabel={ds.openStay(guestNameOf(e))}>
+          <View style={styles.rowTop}>
+            <Text style={styles.name} numberOfLines={1}>
+              {guestNameOf(e)}
+            </Text>
+            {at !== null ? <Text style={[styles.time, info.late && { color: colors.dangerStrong }]}>{clockText(at)}</Text> : null}
+          </View>
+          {meta ? (
+            <Text style={styles.meta} numberOfLines={2}>
+              {meta}
+            </Text>
+          ) : null}
+        </Pressable>
         {chips.length > 0 && (
           <View style={styles.chips}>
             {chips.map((c) => (
@@ -368,7 +472,7 @@ export default function DeskScreen() {
           ) : null}
           <Text style={[styles.stepText, filled ? { color: colors.onPrimary } : { color: colors.ink }]}>{busy ? '…' : label}</Text>
         </Pressable>
-        {(detailsMissing || showPay) && (
+        {(detailsMissing || showPay || kind === 'departure') && (
           <View style={styles.links}>
             {detailsMissing && e.checkInId && has('CHECKINS') ? (
               <Pressable
@@ -405,6 +509,17 @@ export default function DeskScreen() {
                 <Text style={styles.pillText}>{ds.shortPay}</Text>
               </Pressable>
             ) : null}
+            {kind === 'departure' ? (
+              <Pressable
+                onPress={() => setOpened({ stay: e, extend: true })}
+                style={({ pressed }) => [styles.pill, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+                accessibilityLabel={`${ds.extend} · ${guestNameOf(e)}`}
+              >
+                <Ionicons name="calendar-outline" size={15} color={colors.green700} />
+                <Text style={styles.pillText}>{ds.extend}</Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
       </View>
@@ -418,7 +533,7 @@ export default function DeskScreen() {
     const busy = busyId === `${e.id}:${action}`;
     return (
       <View style={[styles.doneRow]}>
-        <View style={{ flex: 1, minWidth: 0 }}>
+        <Pressable onPress={() => setOpened({ stay: e })} style={{ flex: 1, minWidth: 0 }} accessibilityRole="button" accessibilityLabel={ds.openStay(guestNameOf(e))}>
           <Text style={[styles.name, { color: colors.inkMuted }]} numberOfLines={1}>
             {guestNameOf(e)}
           </Text>
@@ -426,7 +541,7 @@ export default function DeskScreen() {
             {doneAt ? (kind === 'arrival' ? s.arrivedAt(time(doneAt)) : s.leftAt(time(doneAt))) : ''}
             {roomsLine(e) ? ` · ${roomsLine(e)}` : ''}
           </Text>
-        </View>
+        </Pressable>
         <Pressable onPress={() => act(e, action)} disabled={busy} hitSlop={8} style={styles.undo} accessibilityRole="button">
           <Text style={styles.undoText}>{busy ? '…' : s.undo}</Text>
         </Pressable>
@@ -533,8 +648,8 @@ export default function DeskScreen() {
                   const key = stayKey(r.e);
                   const on = !unticked.has(key);
                   return (
+                    <View key={r.e.id} style={[styles.pickLine, i > 0 && styles.divider]}>
                     <Pressable
-                      key={r.e.id}
                       onPress={() =>
                         setUnticked((prev) => {
                           const next = new Set(prev);
@@ -543,7 +658,7 @@ export default function DeskScreen() {
                           return next;
                         })
                       }
-                      style={[styles.pickRow, i > 0 && styles.divider]}
+                      style={styles.pickRow}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: on }}
                       accessibilityLabel={ds.selectGuest(guestNameOf(r.e))}
@@ -560,6 +675,16 @@ export default function DeskScreen() {
                         ) : null}
                       </View>
                     </Pressable>
+                    <Pressable
+                      onPress={() => setOpened({ stay: r.e, extend: true })}
+                      style={({ pressed }) => [styles.pill, { marginEnd: spacing.md }, pressed && { backgroundColor: colors.surface2 }]}
+                      hitSlop={4}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${ds.extend} · ${guestNameOf(r.e)}`}
+                    >
+                      <Text style={styles.pillText}>{ds.extend}</Text>
+                    </Pressable>
+                    </View>
                   );
                 })}
                 <View style={[styles.bulkBar, styles.divider]}>
@@ -583,6 +708,43 @@ export default function DeskScreen() {
     );
   }
 
+  /** Guests found by name or bed: also those neither arriving nor leaving today. */
+  function renderFound() {
+    const found = findStays(stays, query, roomsLine);
+    if (!found.length) return <Text style={[typography.bodyMuted, styles.emptyText]}>{ds.notFound}</Text>;
+    return (
+      <>
+        <Text style={[styles.prepLine, { marginBottom: 6 }]}>{ds.found(found.length)}</Text>
+        <View style={styles.list}>
+          {found.map((e, i) => (
+            <Pressable
+              key={e.id}
+              onPress={() => setOpened({ stay: e })}
+              style={({ pressed }) => [styles.foundRow, i > 0 && styles.divider, pressed && { backgroundColor: colors.surface2 }]}
+              accessibilityRole="button"
+              accessibilityLabel={ds.openStay(guestNameOf(e))}
+            >
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.name} numberOfLines={1}>
+                  {guestNameOf(e)}
+                </Text>
+                <Text style={styles.meta} numberOfLines={2}>
+                  {[
+                    roomsLine(e),
+                    e.checkedOutAt ? s.leftAt(time(e.checkedOutAt)) : e.checkedInAt ? ds.staysUntil(formatDay(e.endDate, lang, { utc: true })) : `${s.expected} · ${formatDay(e.date, lang, { utc: true })}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} />
+            </Pressable>
+          ))}
+        </View>
+      </>
+    );
+  }
+
   // A hostel-only tab: anyone else who lands here (a back gesture, an old link) goes Home.
   if (planConsole.loaded && planConsole.businessType !== 'HOSTEL') return <Redirect href="/dashboard" />;
 
@@ -590,6 +752,7 @@ export default function DeskScreen() {
     <Screen edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.primary} />}
       >
         <Text style={[typography.label, { marginBottom: 6 }]}>{formatDay(new Date(), lang)}</Text>
@@ -611,7 +774,7 @@ export default function DeskScreen() {
 
         <View style={styles.quickRow}>
           <QuickAction icon="person-add-outline" label={ds.newStay} onPress={() => router.push({ pathname: '/host/desk/new-stay', params: propertyFilter ? { propertyId: propertyFilter } : {} })} />
-          {has('REPORTS') && <QuickAction icon="wallet-outline" label={ds.cash} onPress={() => router.push('/host/cash')} />}
+          {canPay && <QuickAction icon="wallet-outline" label={ds.cash} onPress={() => router.push('/host/cash')} />}
           <QuickAction icon="cafe-outline" label={ds.activities} onPress={() => router.push('/host/activities')} />
         </View>
 
@@ -629,7 +792,41 @@ export default function DeskScreen() {
           </View>
         )}
 
-        {error && <ErrorBanner message={error} onRetry={load} />}
+        {!isLoading && (
+          <View style={styles.search}>
+            <Ionicons name="search" size={18} color={colors.inkMuted} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={ds.findGuest}
+              placeholderTextColor={colors.inkMuted}
+              style={styles.searchInput}
+              autoCorrect={false}
+              returnKeyType="search"
+              accessibilityLabel={ds.findGuest}
+            />
+            {query ? (
+              <Pressable onPress={() => setQuery('')} hitSlop={12} accessibilityRole="button" accessibilityLabel={ds.clearSearch}>
+                <Ionicons name="close-circle" size={18} color={colors.inkMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+
+        {error && <ErrorBanner message={error} onRetry={() => load()} />}
+        {stale && !error && (
+          <Pressable onPress={() => load()} style={styles.staleLine} accessibilityRole="button" accessibilityLiveRegion="polite">
+            <Ionicons name={stale.why === 'saved' ? 'time-outline' : 'cloud-offline-outline'} size={16} color={colors.inkMuted} />
+            <Text style={styles.staleText}>
+              {stale.why === 'saved'
+                ? ds.savedUpdating(time(new Date(stale.at).toISOString()))
+                : stale.why === 'offline'
+                  ? ds.savedList(time(new Date(stale.at).toISOString()))
+                  : ds.notRefreshed(time(new Date(stale.at).toISOString()))}
+            </Text>
+            {stale.why !== 'saved' ? <Text style={styles.staleRetry}>{t.common.retry}</Text> : null}
+          </Pressable>
+        )}
 
         {isLoading ? (
           <View style={{ marginTop: spacing.lg }}>
@@ -637,6 +834,8 @@ export default function DeskScreen() {
             <SkeletonListItem />
             <SkeletonListItem />
           </View>
+        ) : query.trim() ? (
+          renderFound()
         ) : (
           <View style={{ marginTop: spacing.lg }}>
             <View style={styles.switcher} accessibilityRole="tablist">
@@ -664,6 +863,16 @@ export default function DeskScreen() {
           </View>
         )}
       </ScrollView>
+      <StaySheet
+        // The newest version of the opened stay, so a refresh behind the sheet shows in it.
+        event={opened ? (stays.find((x) => stayKey(x) === stayKey(opened.stay)) ?? opened.stay) : null}
+        startExtend={opened?.extend}
+        onClose={() => setOpened(null)}
+        onChanged={() => {
+          live.current.acts++;
+          load();
+        }}
+      />
     </Screen>
   );
 }
@@ -738,7 +947,25 @@ const styles = StyleSheet.create({
   switchTabOn: { backgroundColor: colors.white },
   switchText: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
   switchTextOn: { fontWeight: '600', color: colors.ink },
-  pickRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: 8 },
+  pickRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: 8 },
+  pickLine: { flexDirection: 'row', alignItems: 'center' },
+  foundRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56, paddingHorizontal: spacing.md, paddingVertical: 10 },
+  search: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 48,
+    marginTop: spacing.md,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.sm,
+    backgroundColor: colors.white,
+  },
+  searchInput: { flex: 1, minHeight: 46, fontSize: 15, color: colors.ink },
+  staleLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, marginTop: spacing.sm, paddingHorizontal: 12, borderRadius: radius.sm, backgroundColor: colors.surface2 },
+  staleText: { flex: 1, fontSize: 13, lineHeight: 18, color: colors.ink, paddingVertical: 8 },
+  staleRetry: { fontSize: 13, fontWeight: '600', color: colors.green700 },
   pickName: { fontSize: 15, fontWeight: '500', color: colors.ink },
   bulkBar: { padding: spacing.md, gap: 4 },
   bulkHint: { fontSize: 12, lineHeight: 16, color: colors.inkMuted },

@@ -2,6 +2,8 @@ import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import { storeSafeMessage } from './store-rules';
 import { clearHomeCache } from './home-cache';
+import { clearDeskCache } from './desk-cache';
+import { clearPlanCache } from './plan-cache';
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ??
@@ -67,7 +69,7 @@ export class ApiError extends Error {
 export type HostAccessRole = 'OWNER' | 'MANAGER' | 'STAFF';
 
 /** Mirrors the backend's HostTeamPermission enum — what a STAFF co-host has been granted. */
-export type HostTeamPermission = 'REPORTS' | 'CALENDAR' | 'CHECKINS' | 'EXPENSES' | 'CLEANING_REPORTS' | 'MESSAGES' | 'REVIEWS' | 'INVOICES';
+export type HostTeamPermission = 'REPORTS' | 'CALENDAR' | 'CHECKINS' | 'EXPENSES' | 'CLEANING_REPORTS' | 'MESSAGES' | 'REVIEWS' | 'INVOICES' | 'CASH_DESK' | 'ACTIVITIES';
 
 export interface AuthUser {
   id: string;
@@ -132,6 +134,8 @@ export async function clearStoredSession() {
   latestToken = null;
   await SecureStore.deleteItemAsync(SESSION_KEY);
   await clearHomeCache();
+  await clearDeskCache();
+  await clearPlanCache();
 }
 
 // --- Access token freshness ----------------------------------------------------
@@ -1114,6 +1118,71 @@ export interface CashStatus {
   lastCount: { counted: number; closedByName: string | null; closedAt: string } | null;
 }
 
+/** GET /cash-desk/day/:propertyId — one line of money in or out. */
+export interface CashEntry {
+  id: string;
+  createdAt: string;
+  direction: 'IN' | 'OUT';
+  method: CashMethod;
+  category: string;
+  amount: number;
+  note: string | null;
+  guestName: string | null;
+  createdByName: string;
+  voidedAt: string | null;
+  voidedByName: string | null;
+  voidReason: string | null;
+  /** This person may still cancel it (own entry or manager, day and shift still open). */
+  canCancel?: boolean;
+}
+
+/** GET /reports/properties/:id/payouts — amounts in MAD, after channel commission. */
+export interface PayoutTotals {
+  payout: number;
+  bookings: number;
+  toCome: { bookings: number; payout: number };
+  estimated: number;
+  commissionMissing: number;
+  notConverted: number;
+  noPrice: number;
+}
+interface PayoutHead {
+  propertyId: string;
+  propertyName: string;
+  year: number;
+  /** YYYY-MM-DD at the property. */
+  today: string;
+  firstYear: number;
+  lastYear: number;
+}
+export type PayoutYear = PayoutHead & PayoutTotals & { months: ({ month: number } & PayoutTotals)[] };
+export type PayoutSource = 'AIRBNB' | 'BOOKING_COM' | 'EXPEDIA' | 'OTHER_CHANNEL' | 'DIRECT';
+export interface PayoutStay {
+  id: string;
+  source: PayoutSource;
+  channelName: string | null;
+  guestName: string | null;
+  checkIn: string;
+  /** null: Airbnb paid for a booking that's no longer in ReadyDar. */
+  checkOut: string | null;
+  nights: number | null;
+  rooms: number;
+  gross: number | null;
+  commission: number | null;
+  payout: number | null;
+  noPrice: boolean;
+  paidBy: 'channel' | 'host' | null;
+  estimated: boolean;
+  commissionMissing: boolean;
+  toCome: boolean;
+}
+export type PayoutMonth = PayoutHead &
+  PayoutTotals & {
+    month: number;
+    channels: { source: PayoutSource; channelName: string | null; bookings: number; gross: number; commission: number; payout: number }[];
+    stays: PayoutStay[];
+  };
+
 /** GET /front-desk/balance — what a stay owes at the desk, in MAD. */
 export interface StayBalance {
   propertyId: string;
@@ -1125,7 +1194,7 @@ export interface StayBalance {
   extras?: { id: string; name: string; date: string; people: number; unitPrice: number; amount: number; left?: number }[];
   /** A channel booking: who collects its money ('ota' = paid online). */
   payment: { status: 'ota' | 'property' | 'unknown'; deposit: number | null } | null;
-  entries: { id: string; direction: 'IN' | 'OUT'; method: CashMethod; amount: number; createdAt: string; createdByName: string }[];
+  entries: { id: string; direction: 'IN' | 'OUT'; method: CashMethod; amount: number; createdAt: string; createdByName: string; canCancel?: boolean }[];
 }
 
 export interface MealNote {
@@ -1602,6 +1671,12 @@ export const api = {
         body: { stays },
         token,
       }),
+    /**
+     * The guest stays on. A channel booking can't be changed here: its extra
+     * nights become a booking of their own, paid at the desk ('new-booking').
+     */
+    extend: (ref: StayRef, nights: number, token: string) =>
+      request<{ mode: 'extended' | 'new-booking'; checkOut: string }>('/front-desk/extend', { method: 'POST', body: { ...ref, nights }, token }),
     /** A walk-in: a booking from today, with a check-in link. */
     walkIn: (propertyId: string, body: NewStayPayload, token: string) =>
       request<NewStayResult>(`/front-desk/walk-in/${propertyId}`, { method: 'POST', body, token }),
@@ -1674,6 +1749,11 @@ export const api = {
       body: { direction: 'IN' | 'OUT'; method: CashMethod; category: CashInCategory | CashOutCategory; amount: number; note?: string; reservationId?: string; checkInId?: string },
       token: string,
     ) => request<{ id: string }>(`/cash-desk/entries/${propertyId}`, { method: 'POST', body, token }),
+    /** Today's entries (the server's day), cancelled ones included. */
+    day: (propertyId: string, token: string) => request<{ date: string; entries: CashEntry[] }>(`/cash-desk/day/${propertyId}`, { token }),
+    /** Cancel a mistaken entry: kept on the day's report, crossed out, with who and why. */
+    voidEntry: (entryId: string, reason: string, token: string) =>
+      request<{ id: string; voided: boolean }>(`/cash-desk/entries/${entryId}/void`, { method: 'POST', body: { reason }, token }),
   },
   /** Hostels: meals and activities (breakfast counts, sign-up lists, kitchen notes). */
   hostelOffers: {
@@ -1934,6 +2014,12 @@ export const api = {
     /** Set a property's default nightly rate (applied to future reservations). */
     setPropertyRate: (propertyId: string, nightlyRate: number, token: string) =>
       request<Property>(`/reports/properties/${propertyId}/rate`, { method: 'PATCH', body: { nightlyRate }, token }),
+    /** What a property pays per month; year null = its current year. Needs REPORTS, on every plan. */
+    payoutYear: (propertyId: string, year: number | null, token: string) =>
+      request<PayoutYear>(`/reports/properties/${propertyId}/payouts${year ? `?year=${year}` : ''}`, { token }),
+    /** One month (1–12): its channels and bookings. */
+    payoutMonth: (propertyId: string, year: number, month: number, token: string) =>
+      request<PayoutMonth>(`/reports/properties/${propertyId}/payouts?year=${year}&month=${month}`, { token }),
   },
   checkins: {
     createLink: (propertyId: string, payload: CreateCheckInLinkPayload, token: string) =>

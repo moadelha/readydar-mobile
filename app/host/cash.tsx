@@ -7,8 +7,9 @@ import { Button } from '@/components/Button';
 import { pickProperty, setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { AmountLine } from '@/components/desk-ui';
+import { CashEntries } from '@/components/cash-entries';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, CashInCategory, CashMethod, CashOutCategory, CashStatus, Property } from '@/lib/api';
+import { api, CashEntry, CashInCategory, CashMethod, CashOutCategory, CashStatus, Property } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
 import { useLargeTitle } from '@/lib/large-title';
@@ -41,6 +42,8 @@ export default function CashScreen() {
   const [properties, setProperties] = useState<Property[]>([]);
   const [propertyId, setPropertyId] = useState<string | null>(null);
   const [status, setStatus] = useState<CashStatus | null>(null);
+  /** Today's lines, newest first; null until loaded. */
+  const [entries, setEntries] = useState<CashEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [form, setForm] = useState<Form>(null);
@@ -60,7 +63,15 @@ export default function CashScreen() {
       if (!properties.length) setProperties(list);
       const id = await pickProperty(list, (p) => p.id, (p) => p.name, propertyId);
       if (id !== propertyId) setPropertyId(id);
-      if (id) setStatus(await api.cashDesk.status(id, session.accessToken));
+      if (id) {
+        const [st, day] = await Promise.all([
+          api.cashDesk.status(id, session.accessToken),
+          // The drawer works without the list.
+          api.cashDesk.day(id, session.accessToken).catch(() => null),
+        ]);
+        setStatus(st);
+        setEntries(day ? [...day.entries].reverse() : null);
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : s.cashError);
     } finally {
@@ -76,6 +87,12 @@ export default function CashScreen() {
 
   const money = (n: number) => formatMad(n, lang);
   const time = (iso: string) => new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+
+  function categoryLabel(e: CashEntry) {
+    if (e.category === 'REFUND') return s.refund;
+    const names = { ...s.inCategories, ...s.outCategories } as Record<string, string>;
+    return names[e.category] ?? (e.direction === 'IN' ? s.moneyIn : s.moneyOut);
+  }
 
   function openForm(kind: 'in' | 'out' | 'end') {
     setForm({ kind });
@@ -178,6 +195,7 @@ export default function CashScreen() {
                 setChosenProperty(id);
                 setPropertyId(id);
                 setStatus(null);
+                setEntries(null);
               }}
             />
           </View>
@@ -293,6 +311,27 @@ export default function CashScreen() {
                 <AmountLine label={s.moneyOut} value={money(status.todayOut)} />
               </View>
             </View>
+
+            {entries && (
+              <View style={{ marginTop: spacing.xl }}>
+                <Text style={[typography.label, { marginBottom: spacing.sm }]}>{s.todayEntries}</Text>
+                {entries.length === 0 ? (
+                  <Text style={typography.bodyMuted}>{s.noEntries}</Text>
+                ) : (
+                  <CashEntries
+                    entries={entries.map((e) => ({
+                      ...e,
+                      title: [e.guestName, categoryLabel(e)].filter(Boolean).join(' · '),
+                      meta: [time(e.createdAt), s.methods[e.method], e.createdByName, e.note].filter(Boolean).join(' · '),
+                      cancelled: e.voidedAt ? s.cancelledBy(e.voidedByName ?? '', e.voidReason ?? '') : null,
+                    }))}
+                    token={session?.accessToken ?? ''}
+                    cancelLabel={s.cancelEntry}
+                    onCancelled={load}
+                  />
+                )}
+              </View>
+            )}
 
             {shift && !form && (
               <Button label={s.endShift} variant="outline" onPress={() => openForm('end')} style={{ marginTop: spacing.lg }} />

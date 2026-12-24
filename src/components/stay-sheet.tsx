@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View, StyleSheet, Pressable, Modal } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -6,6 +6,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/text';
 import { Button } from '@/components/Button';
+import { Stepper } from '@/components/desk-ui';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CalendarEvent, resolveCheckInUrl } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
@@ -15,7 +16,7 @@ import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { usePlannerStrings } from '@/lib/i18n/planner-strings';
 import { useHostAccess } from '@/lib/access';
 import { checkInCopyMessage } from '@/lib/checkin-message';
-import { eventAccentColor, dateLocale } from '@/lib/calendar-visuals';
+import { addDaysIso, eventAccentColor, dateLocale } from '@/lib/calendar-visuals';
 import { guestNameOf, stayRef, unitLabel } from '@/lib/hostel';
 import { useToast } from '@/lib/toast';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -30,12 +31,15 @@ export function StaySheet({
   onClose,
   onChanged,
   onMove,
+  startExtend,
 }: {
   event: CalendarEvent | null;
   onClose: () => void;
   onChanged: () => void;
   /** The bed plan: offers Change bed (a stay with a booking only). */
   onMove?: () => void;
+  /** Open straight on "stay longer" (the Desk's Extend button). */
+  startExtend?: boolean;
 }) {
   const { session } = useAuth();
   const router = useRouter();
@@ -50,6 +54,13 @@ export function StaySheet({
   const [busy, setBusy] = useState(false);
   const [state, setState] = useState<{ id: string; checkedInAt?: string | null; checkedOutAt?: string | null } | null>(null);
 
+  /** Extra nights being chosen; null = the normal sheet. */
+  const [extra, setExtra] = useState<number | null>(null);
+  const eventId = event?.id;
+  useEffect(() => {
+    setExtra(eventId && startExtend ? 1 : null);
+  }, [eventId, startExtend]);
+
   if (!event) return null;
   const e = state?.id === event.id ? { ...event, ...state } : event;
   const locale = dateLocale(lang);
@@ -60,6 +71,8 @@ export function StaySheet({
   const source = e.walkIn ? hs.walkIn : e.source === 'MANUAL' ? hs.offline : e.channelName || (e.source ? t.sourceLabel[e.source as keyof typeof t.sourceLabel] : null);
   const detailsMissing = !!e.checkInId && e.checkInStatus !== 'SUBMITTED';
   const name = guestNameOf(e);
+  // Its dates belong to the channel: extra nights become a booking of their own (see api.frontDesk.extend).
+  const fromChannel = !!e.reservationId && !!e.source && e.source !== 'MANUAL' && e.source !== 'DIRECT';
 
   async function setStatus(action: 'CHECK_IN' | 'CHECK_OUT' | 'UNDO_CHECK_IN' | 'UNDO_CHECK_OUT') {
     if (!session) return;
@@ -70,6 +83,21 @@ export function StaySheet({
       onChanged();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : hs.actionError, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function extend(n: number) {
+    if (!session) return;
+    setBusy(true);
+    try {
+      const res = await api.frontDesk.extend(stayRef(e), n, session.accessToken);
+      toast.show(ds.extended(day(res.checkOut)));
+      onChanged();
+      onClose();
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : ds.extendError, 'error');
     } finally {
       setBusy(false);
     }
@@ -128,6 +156,21 @@ export function StaySheet({
             <Line label={st.departure} value={`${day(e.endDate)} · ${t.calendarHost.nightsCount(nights)}`} last />
           </View>
 
+          {extra !== null ? (
+            <View style={{ gap: spacing.sm }}>
+              <Text style={typography.h3}>{ds.extendTitle}</Text>
+              <View style={{ flexDirection: 'row' }}>
+                <Stepper label={ds.extendNights} value={extra} onChange={setExtra} max={60} fewerLabel={ds.fewer} moreLabel={ds.more} />
+              </View>
+              <Text style={typography.bodyMuted}>{ds.extendTo(day(addDaysIso(e.endDate.slice(0, 10), extra)))}</Text>
+              {fromChannel ? <Text style={typography.bodyMuted}>{ds.extendChannel(source ?? '')}</Text> : null}
+              <View style={styles.row}>
+                <Button label={ds.back} variant="outline" onPress={() => setExtra(null)} disabled={busy} style={{ flex: 1 }} />
+                <Button label={ds.extendSave(extra)} onPress={() => extend(extra)} loading={busy} style={{ flex: 1 }} />
+              </View>
+            </View>
+          ) : (
+          <>
           {/* The one thing to do now, then the rest as small buttons. */}
           {!e.checkedInAt ? (
             <Button label={busy ? '…' : hs.markArrived} onPress={() => setStatus('CHECK_IN')} loading={busy} />
@@ -155,10 +198,13 @@ export function StaySheet({
               />
             ) : null}
             {onMove && e.reservationId ? <Pill icon="swap-horizontal-outline" label={pl.moveBed} onPress={onMove} /> : null}
-            {has('REPORTS') ? (
+            {has('CASH_DESK') ? (
               <Pill icon="cash-outline" label={ds.shortPay} onPress={() => go('/host/desk/pay', { ...(stayRef(e) as Record<string, string>), name })} />
             ) : null}
+            {!e.checkedOutAt && has('CALENDAR') ? <Pill icon="calendar-outline" label={ds.extend} onPress={() => setExtra(1)} /> : null}
           </View>
+          </>
+          )}
         </View>
       </Pressable>
     </Modal>

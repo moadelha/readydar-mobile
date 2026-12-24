@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { useAuth } from '@/lib/auth-context';
 import { useHostAccess } from '@/lib/access';
 import { api } from '@/lib/api';
+import { readPlanCache, writePlanCache, type SavedPlan } from '@/lib/plan-cache';
 
 /**
  * Which "console" a host account gets — the mobile twin of the web app's
@@ -26,6 +27,8 @@ interface PlanConsoleValue {
 }
 
 const UNREAD_POLL_MS = 60_000;
+/** Asking for the plan again after a failure (no connection). */
+const PLAN_RETRY_MS = 30_000;
 
 const PlanConsoleContext = createContext<PlanConsoleValue | null>(null);
 
@@ -34,6 +37,8 @@ export function PlanConsoleProvider({ children }: { children: React.ReactNode })
   const { has } = useHostAccess();
   const token = session?.accessToken;
   const isHost = session?.user.role === 'HOST';
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   const [loaded, setLoaded] = useState(false);
   const [isPro, setIsPro] = useState(false);
@@ -50,29 +55,47 @@ export function PlanConsoleProvider({ children }: { children: React.ReactNode })
     setUnreadThreads(0);
     if (!token || !isHost) return;
     let cancelled = false;
-    api.billing
-      .getEntitlements(token)
-      .then((e) => {
-        if (cancelled) return;
-        setIsPro(!!e.features?.inbox);
-        setBusinessType(e.businessType ?? 'RENTALS');
-        setLoaded(true);
-      })
-      // Fail closed for Pro screens (unlike the web, which fails open): the
-      // inbox calls would only 403 for a host who isn't on Pro.
-      .catch(() => {
-        if (!cancelled) setLoaded(true);
-      });
+    let answered = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const apply = (plan: SavedPlan) => {
+      setIsPro(plan.isPro);
+      setBusinessType(plan.businessType);
+      setLoaded(true);
+    };
+    // Last time's console first; a hostel opened without a connection still gets its Desk.
+    const saved = readPlanCache(session!.user.id).then((plan) => {
+      if (plan && !cancelled && !answered) apply(plan);
+    });
+    const ask = () => {
+      // The newest token: this can run again long after the effect did.
+      api.billing
+        .getEntitlements(tokenRef.current ?? token)
+        .then((e) => {
+          if (cancelled) return;
+          answered = true;
+          const plan: SavedPlan = { isPro: !!e.features?.inbox, businessType: e.businessType ?? 'RENTALS' };
+          apply(plan);
+          writePlanCache(session!.user.id, plan);
+        })
+        // Nothing saved either: fail closed for Pro screens (unlike the web, which fails open): the
+        // inbox calls would only 403 for a host who isn't on Pro.
+        .catch(async () => {
+          await saved;
+          if (cancelled) return;
+          setLoaded(true);
+          retry = setTimeout(ask, PLAN_RETRY_MS);
+        });
+    };
+    ask();
     return () => {
       cancelled = true;
+      if (retry) clearTimeout(retry);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, isHost]);
 
   const canMessages = isPro && has('MESSAGES');
 
-  const tokenRef = useRef(token);
-  tokenRef.current = token;
   const refreshUnread = useCallback(() => {
     const current = tokenRef.current;
     if (!current || !canMessages) return;
