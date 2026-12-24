@@ -14,10 +14,12 @@ import { useHostelStrings } from '@/lib/i18n/hostel-strings';
 import { useDeskStrings } from '@/lib/i18n/desk-strings';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { usePlannerStrings } from '@/lib/i18n/planner-strings';
+import { useBlockStrings } from '@/lib/i18n/block-strings';
 import { useHostAccess } from '@/lib/access';
 import { checkInCopyMessage } from '@/lib/checkin-message';
-import { addDaysIso, eventAccentColor, dateLocale } from '@/lib/calendar-visuals';
+import { addDaysIso, eventAccentColor, dateLocale, todayIso } from '@/lib/calendar-visuals';
 import { guestNameOf, stayRef, unitLabel } from '@/lib/hostel';
+import { cancelBooking, canCancelBooking, confirmCancelBooking } from '@/lib/cancel-booking';
 import { useToast } from '@/lib/toast';
 import { colors, radius, spacing, typography } from '@/theme';
 
@@ -49,6 +51,7 @@ export function StaySheet({
   const ds = useDeskStrings();
   const st = useRedesignStrings().stay;
   const pl = usePlannerStrings();
+  const bs = useBlockStrings();
   const { has } = useHostAccess();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -101,6 +104,23 @@ export function StaySheet({
     } finally {
       setBusy(false);
     }
+  }
+
+  function cancelStay() {
+    if (!session) return;
+    confirmCancelBooking(e, `${name} · ${day(e.date)} – ${day(e.endDate)}`, bs, async () => {
+      setBusy(true);
+      try {
+        await cancelBooking(e, session.accessToken);
+        toast.show(bs.deleted);
+        onChanged();
+        onClose();
+      } catch (err) {
+        toast.show(err instanceof ApiError ? err.message : bs.error, 'error');
+      } finally {
+        setBusy(false);
+      }
+    });
   }
 
   function go(pathname: '/host/desk/register' | '/host/desk/pay', params: Record<string, string>) {
@@ -202,6 +222,8 @@ export function StaySheet({
               <Pill icon="cash-outline" label={ds.shortPay} onPress={() => go('/host/desk/pay', { ...(stayRef(e) as Record<string, string>), name })} />
             ) : null}
             {!e.checkedOutAt && has('CALENDAR') ? <Pill icon="calendar-outline" label={ds.extend} onPress={() => setExtra(1)} /> : null}
+            {/* A guest already in is checked out, not cancelled. */}
+            {!e.checkedInAt && canCancelBooking(e, todayIso(), has) ? <Pill icon="close-circle-outline" label={bs.deleteBooking} onPress={cancelStay} /> : null}
           </View>
           </>
           )}

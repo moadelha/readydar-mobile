@@ -62,6 +62,7 @@ import { Dict } from '@/lib/i18n/dictionary';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { useBlockStrings } from '@/lib/i18n/block-strings';
+import { cancelBooking, canCancelBooking, confirmCancelBooking } from '@/lib/cancel-booking';
 
 type CalendarView = 'LIST' | 'MONTH';
 
@@ -551,19 +552,37 @@ function CalendarScreen() {
     });
   }
 
-  /** Unblock (or delete an outside booking): the nights open again. */
+  /** Cancel a booking made in ReadyDar, with or without a reservation behind its check-in link. */
+  function cancelEvent(ev: CalendarEvent) {
+    if (!session) return;
+    confirmCancelBooking(ev, [eventGuestName(ev), staySpanLabel(ev, t, locale)].filter(Boolean).join(' · '), bs, async () => {
+      setSheetBusy(true);
+      try {
+        await cancelBooking(ev, session.accessToken);
+        toast.show(bs.deleted, 'success');
+        setSelectedEvent(null);
+        load();
+      } catch (err) {
+        toast.show(err instanceof ApiError ? err.message : bs.error, 'error');
+      } finally {
+        setSheetBusy(false);
+      }
+    });
+  }
+
+  /** Unblock: the nights open again. */
   function removeManual(ev: CalendarEvent) {
     if (!session || !ev.reservationId) return;
-    Alert.alert(ev.isBlocked ? bs.unblockConfirm : bs.deleteConfirm, staySpanLabel(ev, t, locale), [
+    Alert.alert(bs.unblockConfirm, staySpanLabel(ev, t, locale), [
       { text: bs.cancel, style: 'cancel' },
       {
-        text: ev.isBlocked ? bs.unblock : bs.deleteBooking,
+        text: bs.unblock,
         style: 'destructive',
         onPress: async () => {
           setSheetBusy(true);
           try {
             await api.properties.deleteReservation(ev.reservationId!, session.accessToken);
-            toast.show(ev.isBlocked ? bs.unblocked : bs.deleted, 'success');
+            toast.show(bs.unblocked, 'success');
             setSelectedEvent(null);
             load();
           } catch (err) {
@@ -1233,14 +1252,13 @@ function CalendarScreen() {
                       )}
                     </>
                   )}
-                {/* A booking taken outside: deleting it is rare and final, so it sits under the booking's own actions. */}
-                {selectedEvent.kind === 'GUEST_STAY' && selectedEvent.source === 'MANUAL' && !selectedEvent.isBlocked && selectedEvent.reservationId &&
-                  (selectedEvent.endDate || selectedEvent.date).slice(0, 10) > today && (
+                {/* Booked in ReadyDar: cancelling is rare and final, so it sits under the booking's own actions. */}
+                {canCancelBooking(selectedEvent, today, hasPerm) && (
                     <Button
                       label={bs.deleteBooking}
                       variant="outline"
                       loading={sheetBusy}
-                      onPress={() => removeManual(selectedEvent)}
+                      onPress={() => cancelEvent(selectedEvent)}
                       style={{ marginTop: spacing.lg }}
                     />
                   )}

@@ -1836,8 +1836,9 @@ export const api = {
      * they may be legally required to retain. The endpoint itself will
      * happily delete those too — the restraint is ours, not the server's.
      */
-    deleteGuestCheckIn: (checkInId: string, token: string) =>
-      request<{ success: boolean }>(`/properties/checkins/${checkInId}/cancel`, { method: 'POST', token }),
+    deleteGuestCheckIn: (checkInId: string, token: string, keepRecords = false) =>
+      // keepRecords: a direct booking is cancelled, but a filled-in form (IDs, contract) stays on file.
+      request<{ success: boolean }>(`/properties/checkins/${checkInId}/cancel${keepRecords ? '?keepRecords=true' : ''}`, { method: 'POST', token }),
     /**
      * Creates a check-in link for a synced reservation that doesn't have one.
      *

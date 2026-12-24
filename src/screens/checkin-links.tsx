@@ -23,6 +23,9 @@ import { checkInCopyMessage } from '@/lib/checkin-message';
 import { deliveryOf, guestNameOf, idCount, linkViews, matchesSearch, needsHost, type SharedMap } from '@/lib/checkin-links';
 
 type Tab = 'waiting' | 'filled' | 'expired';
+
+/** The guest filled it in: their IDs and contract, kept even once the booking is cancelled (its status is then EXPIRED). */
+const hasRecords = (c: AllCheckIn) => c.status === 'SUBMITTED' || !!c.submittedAt;
 const STAYED_PAGE = 3;
 
 /**
@@ -186,7 +189,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
    * guest's ID photos and signed contract, the host's only copy.
    */
   async function deleteOne(c: AllCheckIn) {
-    if (!session || c.status === 'SUBMITTED') return;
+    if (!session || hasRecords(c)) return;
     const ok = await confirm(
       t.propertyDetail.deleteCheckInTitle,
       t.guestsList.deleteCheckInMessage(guestNameOf(c, fallback), c.property.name),
@@ -208,7 +211,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
 
   async function deleteExpired() {
     if (!session || busy) return;
-    const list = views.expired.filter((c) => c.status !== 'SUBMITTED');
+    const list = views.expired.filter((c) => !hasRecords(c));
     if (!list.length) return;
     if (!(await confirm(s.deleteAllTitle(list.length), s.deleteAllBody, t.propertyDetail.deleteThisLink))) return;
     setBusy(true);
@@ -456,16 +459,19 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
 
   function renderExpired() {
     if (!views.expired.length) return <Text style={[styles.hint, { marginTop: spacing.lg }]}>{s.nothingExpired}</Text>;
+    const deletable = views.expired.filter((c) => !hasRecords(c)).length;
     return (
       <>
         <Text style={[styles.hint, { marginTop: spacing.md }]}>{s.expiredHint}</Text>
-        <Button
-          label={busy ? '…' : s.deleteAll(views.expired.length)}
-          variant="outline"
-          onPress={deleteExpired}
-          loading={busy}
-          style={{ marginTop: spacing.sm }}
-        />
+        {deletable ? (
+          <Button
+            label={busy ? '…' : s.deleteAll(deletable)}
+            variant="outline"
+            onPress={deleteExpired}
+            loading={busy}
+            style={{ marginTop: spacing.sm }}
+          />
+        ) : null}
         <View style={[styles.card, { marginTop: spacing.md }]}>
           {list(views.expired, (c) => renderRow({ c: c, meta: c.property.name }))}
         </View>
@@ -910,7 +916,7 @@ function LinkSheet({
               <Pill icon="home-outline" label={s.openProperty} onPress={onProperty} />
             </View>
 
-            {!filled ? (
+            {!hasRecords(c) ? (
               <Pressable onPress={onDelete} disabled={busy} style={styles.delete} accessibilityRole="button">
                 <Ionicons name="trash-outline" size={15} color={colors.danger} />
                 <Text style={styles.deleteText}>{t.propertyDetail.deleteThisLink}</Text>
