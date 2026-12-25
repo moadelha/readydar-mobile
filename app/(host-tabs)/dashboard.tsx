@@ -1,5 +1,8 @@
+import { canExtendStay, joinExtensions } from '@/lib/extend-stay';
+import { ExtendPanel } from '@/components/extend-panel';
+import { useExtendStrings } from '@/lib/i18n/extend-strings';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Modal, Switch } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Modal, Switch, KeyboardAvoidingView, Platform } from 'react-native';
 import { Text } from '@/components/text';
 import { useRouter, useFocusEffect, Redirect } from 'expo-router';
 import { usePlanConsole } from '@/lib/plan-console';
@@ -267,6 +270,12 @@ function HostDashboardScreen() {
   const [openCheckIn, setOpenCheckIn] = useState<PendingCheckIn | null>(null);
   /** The tomorrow's-checkout row whose detail card is open, if any. */
   const [openCheckout, setOpenCheckout] = useState<TomorrowCheckout | null>(null);
+  /** That sheet shows "stay longer" instead of the checkout. */
+  const [extending, setExtending] = useState(false);
+  const xs = useExtendStrings();
+  useEffect(() => {
+    if (!openCheckout) setExtending(false);
+  }, [openCheckout]);
   /** Which checkouts the section shows. Tomorrow by default: that's the one to plan. */
   const [checkoutDay, setCheckoutDay] = useState<'today' | 'tomorrow'>('tomorrow');
   /**
@@ -331,10 +340,11 @@ function HostDashboardScreen() {
       const tomorrow = addDaysIso(today, 1);
       const [statusList, todayList, tomorrowList, checkIns, everyCheckIn] = await Promise.all([
         api.properties.getStatusOverview(session.accessToken),
-        api.properties.getCalendar(today, today, session.accessToken),
+        // A guest who stays on past Airbnb's dates neither leaves nor arrives in between.
+        api.properties.getCalendar(today, today, session.accessToken).then(joinExtensions),
         // A separate day range rather than widening the first call — Home
         // only ever needs today's and tomorrow's events, never a range.
-        api.properties.getCalendar(tomorrow, tomorrow, session.accessToken),
+        api.properties.getCalendar(tomorrow, tomorrow, session.accessToken).then(joinExtensions),
         // /checkins/pending, not /checkins/all — the server already drops
         // anything submitted or past its expiry, so the years of stale links
         // a pre-fix Hospitable backfill created never reach this screen.
@@ -1685,6 +1695,7 @@ function HostDashboardScreen() {
         animationType="fade"
         onRequestClose={() => setOpenCheckout(null)}
       >
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setOpenCheckout(null)}>
           <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
             {openCheckout &&
@@ -1694,7 +1705,7 @@ function HostDashboardScreen() {
                 const inTime = checkInTimeLabel(property, lang);
                 const { event, incomingEvent } = openCheckout;
                 return (
-                  <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetScroll}>
+                  <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetScroll} keyboardShouldPersistTaps="handled">
                     <View style={styles.sheetHeader}>
                       <PropertyThumb photoUrl={openCheckout.photoUrl} size={64} />
                       <View style={{ flex: 1 }}>
@@ -1710,6 +1721,19 @@ function HostDashboardScreen() {
                       </Pressable>
                     </View>
 
+                    {extending ? (
+                      <View style={{ marginTop: spacing.lg }}>
+                        <ExtendPanel
+                          event={event}
+                          onBack={() => setExtending(false)}
+                          onDone={() => {
+                            setOpenCheckout(null);
+                            load();
+                          }}
+                        />
+                      </View>
+                    ) : (
+                    <>
                     {openCheckout.turnover && (
                       <View style={styles.sheetStatusRow}>
                         <Text style={typography.caption}>{t.dashboardHost.turnaround}</Text>
@@ -1823,6 +1847,9 @@ function HostDashboardScreen() {
                       ) : null
                     )}
 
+                    {canExtendStay(event, todayIso(), has) && (
+                      <Button label={xs.extend} variant="outline" onPress={() => setExtending(true)} style={{ marginTop: spacing.lg }} />
+                    )}
                     <Button
                       label={t.dashboardHost.openProperty}
                       onPress={() => {
@@ -1842,11 +1869,14 @@ function HostDashboardScreen() {
                       }}
                       style={{ marginTop: spacing.sm }}
                     />
+                    </>
+                    )}
                   </ScrollView>
                 );
               })()}
           </View>
         </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
     </Screen>
   );

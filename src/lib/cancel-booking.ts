@@ -35,7 +35,7 @@ export function confirmCancelBooking(e: CalendarEvent, who: string, s: CancelStr
     [
       s.cancelNights,
       e.checkInStatus === 'SUBMITTED' ? s.cancelKeepsForm : e.checkInId ? s.cancelLinkDies : null,
-      e.source === 'MANUAL' && !e.walkIn ? s.cancelPageEmail : null,
+      e.source === 'MANUAL' && !e.walkIn && !e.extensionOf ? s.cancelPageEmail : null,
     ]
       .filter(Boolean)
       .join(' '),

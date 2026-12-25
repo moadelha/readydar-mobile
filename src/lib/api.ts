@@ -984,6 +984,11 @@ export interface CalendarEvent {
   walkIn?: boolean;
   /** Channel name for bookings that came through the channel manager ("Hostelworld"…). */
   channelName?: string | null;
+  /** A channel stay whose guest stays on: the direct booking with the extra nights, and the day they really leave. */
+  extendedBy?: string | null;
+  extendedTo?: string | null;
+  /** That direct booking: the channel stay it follows. */
+  extensionOf?: string | null;
 }
 
 export type HousekeepingStatus = 'CLEAN' | 'DIRTY' | 'INSPECTED' | 'OUT_OF_ORDER';
@@ -1673,10 +1678,15 @@ export const api = {
       }),
     /**
      * The guest stays on. A channel booking can't be changed here: its extra
-     * nights become a booking of their own, paid at the desk ('new-booking').
+     * nights become a booking of their own, paid to the host ('new-booking')
+     * at `nightlyRate` (MAD, per room or bed).
      */
-    extend: (ref: StayRef, nights: number, token: string) =>
-      request<{ mode: 'extended' | 'new-booking'; checkOut: string }>('/front-desk/extend', { method: 'POST', body: { ...ref, nights }, token }),
+    extend: (ref: StayRef, nights: number, token: string, nightlyRate?: number) =>
+      request<{ mode: 'extended' | 'new-booking'; checkOut: string; cleanerAlreadyNotified?: boolean }>('/front-desk/extend', {
+        method: 'POST',
+        body: { ...ref, nights, ...(nightlyRate != null ? { nightlyRate } : {}) },
+        token,
+      }),
     /** A walk-in: a booking from today, with a check-in link. */
     walkIn: (propertyId: string, body: NewStayPayload, token: string) =>
       request<NewStayResult>(`/front-desk/walk-in/${propertyId}`, { method: 'POST', body, token }),

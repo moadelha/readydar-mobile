@@ -1,3 +1,4 @@
+import { joinExtensions } from '@/lib/extend-stay';
 import { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert, TextInput, ScrollView } from 'react-native';
 import { Text } from '@/components/text';
@@ -58,7 +59,7 @@ export default function PropertiesScreen({ pushed = false }: { pushed?: boolean 
       ]);
       setProperties(list);
       setStatuses(overview);
-      setEvents(calendar.filter((e) => e.kind === 'GUEST_STAY' && !e.isBlocked));
+      setEvents(joinExtensions(calendar).filter((e) => e.kind === 'GUEST_STAY' && !e.isBlocked));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t.propertiesList.errorLoad);
     } finally {

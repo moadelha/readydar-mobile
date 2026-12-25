@@ -1,3 +1,4 @@
+import { joinExtensions } from '@/lib/extend-stay';
 import { useCallback, useState } from 'react';
 import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { Text } from '@/components/text';
@@ -69,7 +70,7 @@ export default function MoreScreen() {
         has('CALENDAR') && !isHostel
           ? api.properties
               .getCalendar(today, today, token)
-              .then((ev) => ev.filter((e) => e.kind === 'GUEST_STAY' && !e.isBlocked && e.endDate.slice(0, 10) === today).length)
+              .then((ev) => joinExtensions(ev).filter((e) => e.kind === 'GUEST_STAY' && !e.isBlocked && e.endDate.slice(0, 10) === today).length)
               .catch(() => 0)
           : Promise.resolve(0),
         api.guestReviews

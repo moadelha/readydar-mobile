@@ -206,7 +206,7 @@ export default function DeskScreen() {
     }, [load]),
   );
 
-  const { stays, arrivals, departures } = useMemo(() => {
+  const { stays, arrivals, departures, stayingOn } = useMemo(() => {
     const dayOf = new Map(properties.map((p) => [p.id, propertyDay(p.timezone)]));
     const stays = collapseRoomGroups(
       events.filter(
@@ -221,10 +221,14 @@ export default function DeskScreen() {
     // Still to do first; done ones sink to the bottom.
     const byPending = (done: (e: CalendarEvent) => boolean) => (a: CalendarEvent, b: CalendarEvent) =>
       Number(done(a)) - Number(done(b)) || guestNameOf(a).localeCompare(guestNameOf(b));
+    const leaving = stays.filter((e) => e.endDate.slice(0, 10) === todayOf(e));
     return {
       stays,
-      arrivals: stays.filter((e) => e.date.slice(0, 10) === todayOf(e)).sort(byPending((e) => !!e.checkedInAt)),
-      departures: stays.filter((e) => e.endDate.slice(0, 10) === todayOf(e)).sort(byPending((e) => !!e.checkedOutAt)),
+      // Extra nights after a channel stay: the guest is already in, nobody arrives.
+      arrivals: stays.filter((e) => e.date.slice(0, 10) === todayOf(e) && !(e.extensionOf && e.checkedInAt)).sort(byPending((e) => !!e.checkedInAt)),
+      departures: leaving.filter((e) => !e.extendedTo || e.checkedOutAt).sort(byPending((e) => !!e.checkedOutAt)),
+      // Channel dates end today but the guest stays: only listed while they owe money, never to check out.
+      stayingOn: leaving.filter((e) => e.extendedTo && !e.checkedOutAt),
     };
   }, [events, properties, propertyFilter]);
 
@@ -247,8 +251,8 @@ export default function DeskScreen() {
 
   // Balances of the stays still to settle; again after every reload (a payment made on the pay screen).
   const openStays = useMemo(
-    () => [...arrivals.filter((e) => !e.checkedInAt), ...departures.filter((e) => !e.checkedOutAt)],
-    [arrivals, departures],
+    () => [...arrivals.filter((e) => !e.checkedInAt), ...departures.filter((e) => !e.checkedOutAt), ...stayingOn],
+    [arrivals, departures, stayingOn],
   );
   const openKey = openStays.map(stayKey).join(',');
   useEffect(() => {
@@ -297,7 +301,7 @@ export default function DeskScreen() {
 
   const outView = useMemo(() => {
     const open = departures.filter((e) => !e.checkedOutAt);
-    const rows = open.map((e) => ({ e, due: dueOf(e), group: departureGroup(e, dueOf(e)) }));
+    const rows = [...open, ...stayingOn.filter((e) => (dueOf(e) ?? 0) > 0)].map((e) => ({ e, due: dueOf(e), group: departureGroup(e, dueOf(e)) }));
     const byName = (a: { e: CalendarEvent }, b: { e: CalendarEvent }) => guestNameOf(a.e).localeCompare(guestNameOf(b.e));
     const groups = [...DEPARTURE_GROUPS, 'unknown' as const]
       .map((g) => ({ g, rows: rows.filter((r) => r.group === g).sort(byName) }))
@@ -306,7 +310,7 @@ export default function DeskScreen() {
     const late = rows.filter((r) => r.e.lateCheckOutRequested).length;
     return { groups, owed, late, open: open.length, done: departures.filter((e) => e.checkedOutAt) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [departures, dues]);
+  }, [departures, stayingOn, dues]);
 
   async function act(e: CalendarEvent, action: Action) {
     if (!session) return;
@@ -416,7 +420,8 @@ export default function DeskScreen() {
   function departureChips(e: CalendarEvent, due: number | undefined) {
     const chips: { tone: Tone; label: string }[] = [];
     if (due !== undefined) chips.push(due > 0 ? { tone: 'bad', label: ds.owes(money(due)) } : { tone: 'ok', label: ds.paidChip });
-    if (e.lateCheckOutRequested) {
+    if (e.extendedTo) chips.push({ tone: 'info', label: ds.staysUntil(formatDay(e.extendedTo, lang, { utc: true })) });
+    else if (e.lateCheckOutRequested) {
       const at = clockMinutes(e.lateCheckOutTime);
       chips.push({ tone: 'info', label: at !== null ? ds.lateOut(clockText(at)) : ds.lateOutNoTime });
     }
@@ -614,7 +619,7 @@ export default function DeskScreen() {
   function renderDepartures() {
     const hasBulk = outView.groups.some((x) => x.g === 'ready');
     const firstOut = hasBulk ? undefined : outView.groups.flatMap((x) => x.rows).find((r) => nextDepartureStep(r.due, canPay).kind === 'checkOut')?.e.id;
-    if (!departures.length) return <Text style={[typography.bodyMuted, styles.emptyText]}>{s.noDepartures}</Text>;
+    if (!departures.length && !outView.groups.length) return <Text style={[typography.bodyMuted, styles.emptyText]}>{s.noDepartures}</Text>;
     return (
       <>
         {(dues && outView.owed > 0) || outView.late > 0 ? (
@@ -622,7 +627,7 @@ export default function DeskScreen() {
             {[dues && outView.owed > 0 ? ds.sumOwed(money(outView.owed)) : null, outView.late ? ds.sumLateOut(outView.late) : null].filter(Boolean).join(' · ')}
           </Text>
         ) : null}
-        {outView.open === 0 && <Text style={[typography.bodyMuted, styles.emptyText]}>{ds.allOut}</Text>}
+        {outView.open === 0 && !outView.groups.length && <Text style={[typography.bodyMuted, styles.emptyText]}>{ds.allOut}</Text>}
         {outView.groups.map(({ g, rows }) => {
           if (g !== 'ready') {
             return (

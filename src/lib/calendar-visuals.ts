@@ -88,7 +88,7 @@ export function eventGuestName(event: CalendarEvent): string | null {
   if (parts.length > 1) return parts[0].trim() || null;
   // A booking taken outside the channels keeps the guest's name in its note
   // (the calendar's "Booking taken outside" form puts it there).
-  if (event.source === 'MANUAL' && !event.isBlocked) {
+  if (event.source === 'MANUAL' && !event.isBlocked && !event.extensionOf) {
     const note = event.note?.trim() ?? '';
     // Only a short one-line note reads as a name; a longer one is a real note ("paid cash, 2 nights").
     if (note && note.length <= 40 && !note.includes('\n')) return note;

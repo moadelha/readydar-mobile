@@ -9,7 +9,7 @@ import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { BedPlan } from '@/components/bed-plan';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager, Alert } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { Text } from '@/components/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -62,6 +62,9 @@ import { Dict } from '@/lib/i18n/dictionary';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { useBlockStrings } from '@/lib/i18n/block-strings';
+import { useExtendStrings } from '@/lib/i18n/extend-strings';
+import { ExtendPanel } from '@/components/extend-panel';
+import { canExtendStay, leavesOn } from '@/lib/extend-stay';
 import { cancelBooking, canCancelBooking, confirmCancelBooking } from '@/lib/cancel-booking';
 
 type CalendarView = 'LIST' | 'MONTH';
@@ -135,6 +138,9 @@ function CalendarScreen() {
   const router = useRouter();
   const toast = useToast();
   const bs = useBlockStrings();
+  const xs = useExtendStrings();
+  /** The open booking's sheet shows "stay longer" instead of its buttons. */
+  const [extending, setExtending] = useState(false);
   /** The "+ Add" choice: block dates, an outside booking, or a check-in link. */
   const [addOpen, setAddOpen] = useState(false);
   /** On a block made in ReadyDar, the booking controls stay folded away until the host says it's really a guest. */
@@ -599,6 +605,7 @@ function CalendarScreen() {
     setConvertOpen(false);
     setRateInput(ev.nightlyRate != null ? String(ev.nightlyRate) : '');
     setGuestInput('');
+    setExtending(false);
     setSelectedEvent(ev);
   }
 
@@ -1087,6 +1094,7 @@ function CalendarScreen() {
 
       {/* Event detail */}
       <Modal visible={!!selectedEvent} animationType="fade" transparent onRequestClose={() => setSelectedEvent(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setSelectedEvent(null)}>
           <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
             {selectedEvent && (
@@ -1116,7 +1124,14 @@ function CalendarScreen() {
                         </Text>
                       )}
                       <Text style={typography.bodyMuted}>{staySpanLabel(selectedEvent, t, locale)}</Text>
-                      {selectedEvent.source === 'MANUAL' && !!selectedEvent.note && (
+                      {(selectedEvent.extendedTo || selectedEvent.extensionOf) && (
+                        <Text style={typography.body}>
+                          {selectedEvent.extendedTo
+                            ? xs.staysOn(parseDateOnly(selectedEvent.extendedTo).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' }))
+                            : xs.extraNights}
+                        </Text>
+                      )}
+                      {selectedEvent.source === 'MANUAL' && !!selectedEvent.note && !selectedEvent.extensionOf && (
                         <Text style={typography.body}>{selectedEvent.note}</Text>
                       )}
                       {selectedEvent.guestCount != null && selectedEvent.guestCount > 0 && (
@@ -1134,6 +1149,19 @@ function CalendarScreen() {
                   <StatusBadge label={eventStatusLabel(selectedEvent, t)} tone={eventStatusTone(selectedEvent)} />
                 </View>
 
+                {extending ? (
+                  <View style={{ marginTop: spacing.lg }}>
+                    <ExtendPanel
+                      event={selectedEvent}
+                      onBack={() => setExtending(false)}
+                      onDone={() => {
+                        setSelectedEvent(null);
+                        load();
+                      }}
+                    />
+                  </View>
+                ) : (
+                <>
                 {isManualBlock(selectedEvent) && selectedEvent.reservationId &&
                   (selectedEvent.endDate || selectedEvent.date).slice(0, 10) > today && (
                     <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
@@ -1209,6 +1237,7 @@ function CalendarScreen() {
                 {selectedEvent.kind === 'GUEST_STAY' &&
                   selectedEvent.reservationId &&
                   !selectedEvent.checkInToken &&
+                  !selectedEvent.extensionOf &&
                   (!isManualBlock(selectedEvent) || convertOpen) && (
                     <View style={{ marginTop: spacing.md }}>
                       <TextField
@@ -1227,6 +1256,7 @@ function CalendarScreen() {
                 {selectedEvent.kind === 'GUEST_STAY' &&
                   selectedEvent.reservationId &&
                   !selectedEvent.checkInToken &&
+                  !selectedEvent.extensionOf &&
                   (!isManualBlock(selectedEvent) || convertOpen) && (
                     <>
                       <Button
@@ -1252,6 +1282,9 @@ function CalendarScreen() {
                       )}
                     </>
                   )}
+                {canExtendStay(selectedEvent, today, hasPerm) && (
+                  <Button label={xs.extend} variant="outline" onPress={() => setExtending(true)} style={{ marginTop: spacing.lg }} />
+                )}
                 {/* Booked in ReadyDar: cancelling is rare and final, so it sits under the booking's own actions. */}
                 {canCancelBooking(selectedEvent, today, hasPerm) && (
                     <Button
@@ -1270,7 +1303,7 @@ function CalendarScreen() {
                       label={bs.blockAfterStay}
                       variant="outline"
                       onPress={() => {
-                        const out = (selectedEvent.endDate || selectedEvent.date).slice(0, 10);
+                        const out = leavesOn(selectedEvent);
                         setSelectedEvent(null);
                         router.push({ pathname: '/host/block-dates', params: { propertyId: selectedEvent.propertyId, start: out > today ? out : today } });
                       }}
@@ -1289,10 +1322,13 @@ function CalendarScreen() {
                         : spacing.lg,
                   }}
                 />
+                </>
+                )}
               </>
             )}
           </View>
         </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
 
       <AutoPricingSheet
