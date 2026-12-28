@@ -8,11 +8,13 @@ import type { RatesCalendar } from '@/lib/api';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { BedPlan } from '@/components/bed-plan';
 import { usePlanConsole } from '@/lib/plan-console';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { mapLimited } from '@/lib/map-limited';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, Linking, I18nManager, Alert, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import { Text } from '@/components/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import * as Clipboard from 'expo-clipboard';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import {
@@ -25,7 +27,6 @@ import {
 } from '@/lib/api';
 import {
   Screen,
-  Card,
   EmptyState,
   LoadingScreen,
   ErrorBanner,
@@ -36,7 +37,6 @@ import {
 import { PropertySelect } from '@/components/PropertySelect';
 import { Button } from '@/components/Button';
 import { PropertyThumb } from '@/components/host-ui';
-import { PROPERTY_STATUS_TONE } from '@/lib/status';
 import {
   sourceShortLabel,
   eventGuestName,
@@ -53,7 +53,6 @@ import {
   dateLocale,
   weekdayLetters,
 } from '@/lib/calendar-visuals';
-import { ChannelMark } from '@/components/channel-mark';
 import { useToast } from '@/lib/toast';
 import { colors, elevation, radius, spacing, typography } from '@/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -160,15 +159,17 @@ function CalendarScreen() {
   const { propertyId: initialPropertyId, at: requestedAt } = useLocalSearchParams<{ propertyId?: string; at?: string }>();
 
   const [view, setView] = useState<CalendarView>(initialPropertyId ? 'MONTH' : 'LIST');
-  /** First day of the planning (today by default; the arrows move it). */
-  const [planStart, setPlanStart] = useState(todayIso());
+  const today = todayIso();
+  /** First day of the planning: null follows today (also past midnight, the tab stays open); the arrows move it. */
+  const [planFrom, setPlanStart] = useState<string | null>(null);
+  const planStart = planFrom ?? today;
   /** Each property's price and restrictions per night in the planning. */
   const [ratesByProperty, setRatesByProperty] = useState<Record<string, RatesCalendar>>({});
   const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
   const pl = usePlannerStrings();
   const pro = useProStrings().auto;
   const { isPro } = usePlanConsole();
-  const { has: hasPerm, isManager } = useHostAccess();
+  const { has: hasPerm } = useHostAccess();
   /** Automatic pricing: which nights it set, per property, and whether it's on. */
   const [autoNights, setAutoNights] = useState<Record<string, Set<string>>>({});
   const [autoOn, setAutoOn] = useState<Record<string, boolean>>({});
@@ -194,6 +195,9 @@ function CalendarScreen() {
   const [listEvents, setListEvents] = useState<CalendarEvent[]>([]);
   const [statusOverview, setStatusOverview] = useState<PropertyStatusItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  /** Something is being read again behind what's on screen. */
+  const [isFetching, setIsFetching] = useState(false);
+  const loads = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -210,79 +214,86 @@ function CalendarScreen() {
   const month = monthCursor.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const monthLabel = monthCursor.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
-  const today = todayIso();
   const isCurrentMonth = today.slice(0, 7) === ymd(year, month, 1).slice(0, 7);
   /** Day of the month that is today, when the displayed month is this one. */
   const todayDay = isCurrentMonth ? Number(today.slice(8, 10)) : -1;
 
   const load = useCallback(async () => {
     if (!session) return;
+    const token = session.accessToken;
+    // Months flicked through quickly: only the last answer counts.
+    const mine = ++loads.current;
+    const current = () => mine === loads.current;
     setError(null);
+    setIsFetching(true);
     try {
-      const propertyList = await api.properties.listMine(session.accessToken);
-      setProperties(propertyList);
-
       if (view === 'LIST') {
-        const from = planStart;
-        const to = addDaysIso(from, LIST_WINDOW_DAYS - 1);
-        const [list, overview, priced] = await Promise.all([
-          api.properties.getCalendar(from, to, session.accessToken),
-          api.properties.getStatusOverview(session.accessToken),
-          // Prices only add to the planning: it works without them.
-          Promise.all(
-            propertyList.map((pr) =>
-              api.rates.get(pr.id, from, LIST_WINDOW_DAYS, session.accessToken).then(
-                (r) => [pr.id, r] as const,
-                () => null,
-              ),
-            ),
-          ),
+        const [propertyList, list, overview] = await Promise.all([
+          api.properties.listMine(token),
+          api.properties.getCalendar(planStart, addDaysIso(planStart, LIST_WINDOW_DAYS - 1), token),
+          api.properties.getStatusOverview(token),
         ]);
+        if (!current()) return;
+        setProperties(propertyList);
         setListEvents(list);
         setStatusOverview(overview);
-        setRatesByProperty(Object.fromEntries(priced.filter((x): x is NonNullable<typeof x> => !!x)));
-        // Pro: which nights automatic pricing set (shown in green). Optional.
-        if (isPro && hasPerm('REPORTS')) {
-          const autos = await Promise.all(
-            propertyList.map((pr) =>
-              api.autoPricing.get(pr.id, session.accessToken).then(
-                (st) => [pr.id, st] as const,
-                () => null,
-              ),
-            ),
-          );
-          const nights: Record<string, Set<string>> = {};
-          const on: Record<string, boolean> = {};
-          for (const x of autos) {
-            if (!x) continue;
-            on[x[0]] = x[1].enabled;
-            const set = new Set<string>();
-            for (const run of x[1].prices) for (let d = run.from; d <= run.to; d = addDaysIso(d, 1)) set.add(d);
-            nights[x[0]] = set;
-          }
-          setAutoNights(nights);
-          setAutoOn(on);
-        }
+        // The stays show now; prices take one request per property and fill in behind.
+        setIsLoading(false);
+        setRefreshing(false);
+        await loadPrices(propertyList, token, current);
       } else {
-        const from = ymd(year, month, 1);
-        const to = ymd(year, month, daysInMonth);
-        const list = await api.properties.getCalendar(from, to, session.accessToken);
+        const [propertyList, list] = await Promise.all([
+          api.properties.listMine(token),
+          api.properties.getCalendar(ymd(year, month, 1), ymd(year, month, daysInMonth), token),
+        ]);
+        if (!current()) return;
+        setProperties(propertyList);
         setEvents(list);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t.calendarHost.errorLoad);
+      if (current()) setError(err instanceof ApiError ? err.message : t.calendarHost.errorLoad);
     } finally {
-      setIsLoading(false);
-      setRefreshing(false);
+      if (current()) {
+        setIsLoading(false);
+        setIsFetching(false);
+        setRefreshing(false);
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, view, year, month, daysInMonth, t, planStart, isPro]);
 
-  useFocusEffect(
-    useCallback(() => {
-      setIsLoading(true);
-      load();
-    }, [load]),
-  );
+  /** Each night's price and, on Pro, which ones automatic pricing set. The planning works without them. */
+  async function loadPrices(list: Property[], token: string, current: () => boolean) {
+    const priced = await mapLimited(list, 4, (pr) =>
+      api.rates.get(pr.id, planStart, LIST_WINDOW_DAYS, token).then(
+        (r) => [pr.id, r] as const,
+        () => null,
+      ),
+    );
+    if (!current()) return;
+    setRatesByProperty(Object.fromEntries(priced.filter((x): x is NonNullable<typeof x> => !!x)));
+    if (!isPro || !hasPerm('REPORTS')) return;
+    const autos = await mapLimited(list, 4, (pr) =>
+      api.autoPricing.get(pr.id, token).then(
+        (st) => [pr.id, st] as const,
+        () => null,
+      ),
+    );
+    if (!current()) return;
+    const nights: Record<string, Set<string>> = {};
+    const on: Record<string, boolean> = {};
+    for (const x of autos) {
+      if (!x) continue;
+      on[x[0]] = x[1].enabled;
+      const set = new Set<string>();
+      for (const run of x[1].prices) for (let d = run.from; d <= run.to; d = addDaysIso(d, 1)) set.add(d);
+      nights[x[0]] = set;
+    }
+    setAutoNights(nights);
+    setAutoOn(on);
+  }
+
+  useFresh(load);
 
   const filteredEvents = useMemo(
     () => (propertyFilter ? events.filter((e) => e.propertyId === propertyFilter) : events),
@@ -310,25 +321,6 @@ function CalendarScreen() {
     for (const o of statusOverview) map[o.property.id] = o;
     return map;
   }, [statusOverview]);
-
-  /** What a single day's dot should show for one property — a guest stay/block wins over a same-day cleaning, which wins over an empty day. Carries the actual event along so the dot can be colored by source (see eventAccentColor), not just by status. */
-  function dayStatusForProperty(
-    propertyId: string,
-    dateIso: string,
-  ): { status: 'blocked' | 'stay' | 'cleaning' | 'free'; event: CalendarEvent | null } {
-    const dayEvents = listEventsByProperty[propertyId] ?? [];
-    const stay = dayEvents.find(
-      (e) => e.kind === 'GUEST_STAY' && dateIso >= e.date.slice(0, 10) && dateIso <= (e.endDate || e.date).slice(0, 10),
-    );
-    if (stay) return { status: stay.isBlocked ? 'blocked' : 'stay', event: stay };
-    const cleaning = dayEvents.find((e) => e.kind === 'CLEANING' && e.date.slice(0, 10) === dateIso);
-    return { status: cleaning ? 'cleaning' : 'free', event: cleaning ?? null };
-  }
-  function listDotColor(day: { status: 'blocked' | 'stay' | 'cleaning' | 'free'; event: CalendarEvent | null }) {
-    if ((day.status === 'stay' || day.status === 'blocked') && day.event) return eventAccentColor(day.event);
-    if (day.status === 'cleaning') return colors.accent;
-    return colors.border;
-  }
 
   // Every day a multi-day guest stay touches gets an entry, clamped to the
   // displayed month, so Month view shows the whole span, not just its start.
@@ -569,7 +561,7 @@ function CalendarScreen() {
         setSelectedEvent(null);
         load();
       } catch (err) {
-        toast.show(err instanceof ApiError ? err.message : bs.error, 'error');
+        setError(err instanceof ApiError ? err.message : bs.error);
       } finally {
         setSheetBusy(false);
       }
@@ -592,7 +584,7 @@ function CalendarScreen() {
             setSelectedEvent(null);
             load();
           } catch (err) {
-            toast.show(err instanceof ApiError ? err.message : bs.error, 'error');
+            setError(err instanceof ApiError ? err.message : bs.error);
           } finally {
             setSheetBusy(false);
           }
@@ -602,6 +594,7 @@ function CalendarScreen() {
   }
 
   function openEventSheet(ev: CalendarEvent) {
+    setError(null);
     setConvertOpen(false);
     setRateInput(ev.nightlyRate != null ? String(ev.nightlyRate) : '');
     setGuestInput('');
@@ -733,7 +726,10 @@ function CalendarScreen() {
     <Screen edges={['top']}>
       <View style={styles.header}>
         <View style={styles.titleBar}>
-          <Text style={typography.h1}>{t.calendarHost.title}</Text>
+          <View style={styles.titleWrap}>
+            <Text style={typography.h1}>{t.calendarHost.title}</Text>
+            {isFetching && !refreshing && <ActivityIndicator size="small" color={colors.inkFaint} />}
+          </View>
           {/* Block dates, an outside booking or a check-in link. In the header it never covers a row. */}
           <Pressable
             onPress={() => setAddOpen(true)}
@@ -906,7 +902,7 @@ function CalendarScreen() {
                     <Ionicons name="chevron-forward" size={20} color={colors.ink} style={rtlFlip} />
                   </Pressable>
                   {planStart !== today && (
-                    <Pressable onPress={() => setPlanStart(today)} style={styles.planTodayBtn} accessibilityRole="button">
+                    <Pressable onPress={() => setPlanStart(null)} style={styles.planTodayBtn} accessibilityRole="button">
                       <Text style={styles.planTodayText}>{pl.today}</Text>
                     </Pressable>
                   )}
@@ -1114,6 +1110,9 @@ function CalendarScreen() {
                     <Ionicons name="close" size={20} color={colors.inkMuted} />
                   </Pressable>
                 </View>
+
+                {/* The page's own banner is behind this sheet. */}
+                {error && <ErrorBanner message={error} />}
 
                 <View style={{ marginTop: spacing.md, gap: spacing.xs }}>
                   {selectedEvent.kind === 'GUEST_STAY' && (
@@ -1437,6 +1436,7 @@ const styles = StyleSheet.create({
   stripToday: { borderWidth: 1.5, borderColor: colors.ink },
   stripDate: { fontSize: 10, fontWeight: '600', fontVariant: ['tabular-nums'] },
   stripCaption: { ...typography.caption, marginTop: 6 },
+  titleWrap: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   titleBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   addLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 40, paddingHorizontal: 14, borderRadius: radius.sm, backgroundColor: colors.primary },
   addLinkText: { color: colors.onPrimary, fontWeight: '600', fontSize: 14 },

@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     backgroundColor: colors.white,
   },
-  fieldValue: { ...typography.body, flex: 1, marginRight: spacing.sm },
+  fieldValue: { ...typography.body, flex: 1, marginEnd: spacing.sm },
   modalScreen: { flex: 1, backgroundColor: colors.sand },
   modalHeader: {
     flexDirection: 'row',

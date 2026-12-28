@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { View, StyleSheet, ScrollView, Pressable, RefreshControl, Image, PixelRatio, useWindowDimensions } from 'react-native';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { View, StyleSheet, ScrollView, Pressable, RefreshControl } from 'react-native';
 import { Text } from '@/components/text';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -21,7 +21,6 @@ import { scoreStats, overallStats, propertyStats, formatScore, REVIEWS_LISTED, S
 import { rtlFlip } from '@/lib/rtl';
 import { colors, radius, spacing, typography } from '@/theme';
 
-type IconName = ComponentProps<typeof Ionicons>['name'];
 
 /** The short version of a property's stored AI analysis, whichever API gave it. */
 interface PropertyInsight {
@@ -31,20 +30,6 @@ interface PropertyInsight {
   fixes: { title: string; action: string; category: string }[];
   keep: { title: string; mentions: number } | null;
 }
-
-const CATEGORY_ICON: Record<string, IconName> = {
-  NOISE: 'volume-high-outline',
-  CLEANLINESS: 'sparkles-outline',
-  CHECK_IN: 'key-outline',
-  COMMUNICATION: 'chatbubbles-outline',
-  LOCATION: 'location-outline',
-  COMFORT: 'bed-outline',
-  AMENITIES: 'construct-outline',
-  VALUE: 'pricetag-outline',
-  STAFF: 'people-outline',
-  FOOD: 'restaurant-outline',
-  SAFETY: 'shield-checkmark-outline',
-};
 
 /**
  * Reviews, at a glance: the score over three months (from the guests' own
@@ -61,7 +46,6 @@ export default function ReviewsScreen() {
   const rds = useRedesignStrings().reviews;
   const { lang } = useLanguage();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const { isPro } = usePlanConsole();
   const { has } = useHostAccess();
   // What the API checks: replying is Pro and needs the Reviews permission.
@@ -217,7 +201,6 @@ export default function ReviewsScreen() {
       : null;
 
   const visibleReviews = (filter === 'toAnswer' ? unanswered : reviews).slice(0, shown);
-  const heroWidth = width - spacing.lg * 2;
 
   return (
     <Screen>
@@ -433,15 +416,6 @@ function MonthBars({ values }: { values: (number | null)[] }) {
   );
 }
 
-function Advice({ tag, text, tone }: { tag: string; text: string; tone: 'fix' | 'keep' }) {
-  return (
-    <View style={styles.adviceRow}>
-      <Text style={[styles.adviceTag, tone === 'fix' ? styles.adviceFix : styles.adviceKeep]}>{tag}</Text>
-      <Text style={[typography.body, { flex: 1, fontSize: 14, lineHeight: 20 }]}>{text}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   container: { padding: spacing.lg, paddingTop: spacing.md },
   updatedLine: { ...typography.bodyMuted, fontSize: 13, marginBottom: spacing.md },
@@ -532,20 +506,6 @@ const styles = StyleSheet.create({
   photoNewText: { fontSize: 12, fontWeight: '500', color: colors.green700 },
   bigTitleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm },
   bigTitle: { flex: 1, fontSize: 17, lineHeight: 22, fontWeight: '600', color: colors.ink },
-  adviceRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  adviceTag: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    overflow: 'hidden',
-    marginTop: 1,
-  },
-  adviceFix: { color: colors.saffronText, backgroundColor: colors.accentBg },
-  adviceKeep: { color: colors.green700, backgroundColor: colors.successBg },
   rowCard: {
     flexDirection: 'row',
     alignItems: 'center',

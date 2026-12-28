@@ -3,6 +3,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '@/theme';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { TabIcon } from '@/components/ui';
+import { ScreenBoundary } from '@/components/crash-screen';
 import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { useMessagesStrings } from '@/lib/i18n/messages-strings';
@@ -74,6 +75,7 @@ export default function HostTabsLayout() {
 
   return (
     <Tabs
+      screenLayout={({ children }) => <ScreenBoundary>{children}</ScreenBoundary>}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,

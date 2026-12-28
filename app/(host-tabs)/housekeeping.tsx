@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal } from 'react-native';
-import { useFocusEffect, Redirect } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Modal, KeyboardAvoidingView, Platform } from 'react-native';
+import { Redirect } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text, TextInput } from '@/components/text';
@@ -26,6 +27,22 @@ const STATUS_COLOR: Record<HousekeepingStatus, { fg: string; bg: string }> = {
   INSPECTED: { fg: colors.green700, bg: colors.green100 },
   OUT_OF_ORDER: { fg: colors.danger, bg: colors.dangerBg },
 };
+
+/** The board with one room's state changed, its counts included. */
+function withStatus(board: HousekeepingBoard, unitId: string, status: HousekeepingStatus): HousekeepingBoard {
+  return {
+    ...board,
+    properties: board.properties.map((p) => {
+      const was = p.units.find((u) => u.id === unitId);
+      if (!was || was.status === status) return p;
+      return {
+        ...p,
+        units: p.units.map((u) => (u.id === unitId ? { ...u, status } : u)),
+        counts: { ...p.counts, [was.status]: Math.max(0, (p.counts[was.status] ?? 0) - 1), [status]: (p.counts[status] ?? 0) + 1 },
+      };
+    }),
+  };
+}
 
 /**
  * Hostels: every room and bed, whether it's ready, and what happens in it
@@ -54,25 +71,28 @@ export default function HousekeepingScreen() {
   const [open, setOpen] = useState<{ unit: HousekeepingUnit; label: string } | null>(null);
   const [oooMode, setOooMode] = useState(false);
   const [reason, setReason] = useState('');
+  const [sheetError, setSheetError] = useState<string | null>(null);
 
+  /** Several rooms marked quickly: only the last answer counts, an earlier one would undo a tap. */
+  const loads = useRef(0);
   const load = useCallback(async () => {
     if (!session) return;
+    const mine = ++loads.current;
     setError(null);
     try {
-      setBoard(await api.housekeeping.board(session.accessToken));
+      const fresh = await api.housekeeping.board(session.accessToken);
+      if (mine === loads.current) setBoard(fresh);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : s.hkLoadError);
+      if (mine === loads.current) setError(err instanceof ApiError ? err.message : s.hkLoadError);
     } finally {
-      setIsLoading(false);
-      setRefreshing(false);
+      if (mine === loads.current) {
+        setIsLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [session, s]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   const totals = useMemo(() => {
     const c = { CLEAN: 0, DIRTY: 0, INSPECTED: 0, OUT_OF_ORDER: 0 } as Record<HousekeepingStatus, number>;
@@ -86,14 +106,20 @@ export default function HousekeepingScreen() {
   async function setStatus(unit: HousekeepingUnit, status: HousekeepingStatus, note?: string | null) {
     if (!session) return;
     setBusyId(unit.id);
+    setSheetError(null);
     try {
       await api.housekeeping.setStatus(unit.id, { status, ...(note ? { note } : {}) }, session.accessToken);
       setOpen(null);
       setOooMode(false);
       setReason('');
-      await load();
+      // Saved: the row changes at once, the whole house is read again behind it.
+      setBoard((prev) => prev && withStatus(prev, unit.id, status));
+      void load();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : s.hkActionError, 'error');
+      const message = err instanceof ApiError ? err.message : s.hkActionError;
+      // A toast would sit behind the open sheet.
+      if (open) setSheetError(message);
+      else toast.show(message, 'error');
     } finally {
       setBusyId(null);
     }
@@ -194,7 +220,10 @@ export default function HousekeepingScreen() {
                           // build refuses and screen readers read as one control.
                           <View key={u.id} style={[styles.row, i > 0 && styles.divider]}>
                             <Pressable
-                              onPress={() => setOpen({ unit: u, label })}
+                              onPress={() => {
+                                setSheetError(null);
+                                setOpen({ unit: u, label });
+                              }}
                               style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.6 }]}
                               accessibilityRole="button"
                             >
@@ -239,12 +268,14 @@ export default function HousekeepingScreen() {
 
       {/* A room's other states */}
       <Modal visible={!!open} transparent animationType="fade" onRequestClose={() => { setOpen(null); setOooMode(false); }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <Pressable style={styles.backdrop} onPress={() => { setOpen(null); setOooMode(false); }}>
           <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
             {open && (
               <>
                 <Text style={typography.h2}>{open.label}</Text>
                 <Text style={[typography.bodyMuted, { marginTop: 2 }]}>{s.status[open.unit.status]}</Text>
+                {sheetError && <ErrorBanner message={sheetError} />}
 
                 {oooMode ? (
                   <>
@@ -300,6 +331,7 @@ export default function HousekeepingScreen() {
             )}
           </View>
         </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
     </Screen>
   );

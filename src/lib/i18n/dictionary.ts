@@ -870,8 +870,8 @@ export const en: Dict = {
     modeAuto: 'Automatic',
   },
   cleaningReports: {
-    upgradeTitle: 'Cleaning Reports is a paid feature',
-    upgradeBody: "Camera-verified cleaning proof isn't included on the Free plan. Upgrade to unlock it.",
+    upgradeTitle: 'Not included in your plan',
+    upgradeBody: "Camera-verified cleaning reports aren't included in your account's current plan.",
     title: 'Cleaning Reports',
     back: 'Back',
     loadError: 'Could not load cleaning reports.',
@@ -1545,8 +1545,8 @@ export const fr: Dict = {
     modeAuto: 'Automatique',
   },
   cleaningReports: {
-    upgradeTitle: 'Les rapports de ménage sont une fonctionnalité payante',
-    upgradeBody: "La preuve de ménage vérifiée par photo n'est pas incluse dans le plan gratuit. Passez à un plan supérieur pour la débloquer.",
+    upgradeTitle: 'Non inclus dans votre plan',
+    upgradeBody: "Les rapports de ménage vérifiés par photo ne sont pas inclus dans le plan actuel de votre compte.",
     title: 'Rapports de ménage',
     back: 'Retour',
     loadError: 'Impossible de charger les rapports de ménage.',
@@ -2241,8 +2241,8 @@ export const ar: Dict = {
     modeAuto: 'تلقائي',
   },
   cleaningReports: {
-    upgradeTitle: 'تقارير التنظيف ميزة مدفوعة',
-    upgradeBody: 'إثبات التنظيف الموثّق بالصور غير متوفر في الخطة المجانية. قم بالترقية لتفعيله.',
+    upgradeTitle: 'غير مشمول في خطتك',
+    upgradeBody: 'تقارير التنظيف الموثّقة بالصور غير مشمولة في الخطة الحالية لحسابك.',
     title: 'تقارير التنظيف',
     back: 'رجوع',
     loadError: 'تعذّر تحميل تقارير التنظيف.',

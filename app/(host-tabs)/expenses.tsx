@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert } from 'react-native';
 import { Text } from '@/components/text';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, Expense, Property, propertyCoverUrl } from '@/lib/api';
 import { Screen, Card, EmptyState, LoadingScreen, SegmentedControl, ErrorBanner, Chip } from '@/components/ui';
@@ -65,6 +66,9 @@ export default function ExpensesScreen() {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL');
   const [propertyFilter, setPropertyFilter] = useState<string | null>(null); // null = all
   const [isLoading, setIsLoading] = useState(true);
+  /** The figures on screen are for the previous choice: shown faded until the new ones arrive. */
+  const [isFetching, setIsFetching] = useState(false);
+  const loads = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -76,41 +80,35 @@ export default function ExpensesScreen() {
 
   const load = useCallback(async () => {
     if (!session) return;
+    // Another month or property picked meanwhile: only the last answer counts.
+    const mine = ++loads.current;
     setError(null);
+    setIsFetching(true);
     try {
-      const primaryMonth = range === 'MONTH' ? monthKey(0) : range === 'LAST_MONTH' ? monthKey(-1) : undefined;
-      const data = await api.expenses.list(
-        { propertyId: propertyFilter ?? undefined, from: primaryMonth, to: primaryMonth },
-        session.accessToken,
-      );
+      const propertyId = propertyFilter ?? undefined;
+      const month = range === 'MONTH' ? monthKey(0) : range === 'LAST_MONTH' ? monthKey(-1) : undefined;
+      // "vs last month" only makes sense when looking at one specific month.
+      const before = range === 'ALL' ? null : range === 'MONTH' ? monthKey(-1) : monthKey(-2);
+      const [data, previous] = await Promise.all([
+        api.expenses.list({ propertyId, from: month, to: month }, session.accessToken),
+        before ? api.expenses.list({ propertyId, from: before, to: before }, session.accessToken) : null,
+      ]);
+      if (mine !== loads.current) return;
       setExpenses(data.expenses);
       setTotal(data.total);
-
-      // "vs last month" only makes sense when looking at one specific month.
-      if (range === 'ALL') {
-        setPreviousTotal(null);
-      } else {
-        const previousMonth = range === 'MONTH' ? monthKey(-1) : monthKey(-2);
-        const previousData = await api.expenses.list(
-          { propertyId: propertyFilter ?? undefined, from: previousMonth, to: previousMonth },
-          session.accessToken,
-        );
-        setPreviousTotal(previousData.total);
-      }
+      setPreviousTotal(previous ? previous.total : null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t.expenses.loadError);
+      if (mine === loads.current) setError(err instanceof ApiError ? err.message : t.expenses.loadError);
     } finally {
-      setIsLoading(false);
-      setRefreshing(false);
+      if (mine === loads.current) {
+        setIsLoading(false);
+        setIsFetching(false);
+        setRefreshing(false);
+      }
     }
   }, [session, range, propertyFilter]);
 
-  useFocusEffect(
-    useCallback(() => {
-      setIsLoading(true);
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   const visibleExpenses = useMemo(
     () => (categoryFilter === 'ALL' ? expenses : expenses.filter((e) => categoryGroupOf(e.category) === categoryFilter)),
@@ -164,89 +162,93 @@ export default function ExpensesScreen() {
 
   return (
     <Screen edges={['top']}>
-      <View style={styles.header}>
-        <Text style={typography.h1}>{t.expenses.title}</Text>
-      </View>
-
-      <View style={{ paddingHorizontal: spacing.lg }}>
-        <View style={{ marginBottom: spacing.sm }}>
-          <PropertySelect
-            properties={properties}
-            value={propertyFilter}
-            onChange={setPropertyFilter}
-            extraOptions={[
-              { value: '__NONE__', label: t.expenses.allProperties },
-              { value: 'GENERAL', label: t.expenses.general },
-            ]}
-          />
-        </View>
-
-        <SegmentedControl
-          value={range}
-          onChange={setRange}
-          options={[
-            { value: 'MONTH', label: t.expenses.rangeMonth },
-            { value: 'LAST_MONTH', label: t.expenses.rangeLastMonth },
-            { value: 'ALL', label: t.expenses.rangeAll },
-          ]}
-        />
-
-        <Card style={{ marginTop: spacing.md }}>
-          <Text style={typography.bodyMuted}>{t.expenses.totalExpenses} · {rangeLabel(range).toLowerCase()}</Text>
-          <View style={styles.totalRow}>
-            <Text style={styles.totalValue}>{total.toFixed(0)} MAD</Text>
-            {delta && (
-              <View style={[styles.deltaPill, delta.down ? styles.deltaPillGood : styles.deltaPillBad]}>
-                <Ionicons
-                  name={delta.down ? 'arrow-down' : 'arrow-up'}
-                  size={11}
-                  color={delta.down ? colors.primary : colors.warning}
-                />
-                <Text style={[styles.deltaText, { color: delta.down ? colors.primary : colors.warning }]}>
-                  {t.expenses.deltaVsLastMonth(delta.pct)}
-                </Text>
-              </View>
-            )}
+      <FlatList
+        // The totals scroll with the list: with many places they filled the screen and hid it.
+        ListHeaderComponent={
+          <View style={styles.listHeader}>
+          <View style={styles.header}>
+            <Text style={typography.h1}>{t.expenses.title}</Text>
           </View>
-        </Card>
 
-        <Card style={{ marginTop: spacing.sm }}>
-          <Text style={typography.h3}>{t.expenses.byPropertyTitle}</Text>
-          {byProperty.length === 0 ? (
-            <Text style={[typography.bodyMuted, { marginTop: spacing.xs }]}>{t.expenses.byPropertyEmpty}</Text>
-          ) : (
-            <View style={{ marginTop: spacing.sm, gap: spacing.sm }}>
-              {byProperty.map((row) => (
-                <Pressable
-                  key={row.key}
-                  style={styles.byPropertyRow}
-                  onPress={() => setPropertyFilter(propertyFilter === (row.id ?? 'GENERAL') ? null : row.id ?? 'GENERAL')}
-                >
-                  {/* A general/business expense has no property, so it keeps
-                      the colour dot rather than a placeholder photo. */}
-                  {row.id ? (
-                    <PropertyThumb photoUrl={photoByProperty[row.id]} size={32} />
-                  ) : (
-                    <View style={[styles.propertyDot, { backgroundColor: propertyColor(row.id) }]} />
-                  )}
-                  <Text style={[typography.body, { flex: 1 }]} numberOfLines={1}>{row.name}</Text>
-                  <Text style={styles.byPropertyAmount}>{row.total.toFixed(0)} MAD</Text>
-                </Pressable>
+          <View>
+            <View style={{ marginBottom: spacing.sm }}>
+              <PropertySelect
+                properties={properties}
+                value={propertyFilter}
+                onChange={setPropertyFilter}
+                extraOptions={[
+                  { value: '__NONE__', label: t.expenses.allProperties },
+                  { value: 'GENERAL', label: t.expenses.general },
+                ]}
+              />
+            </View>
+
+            <SegmentedControl
+              value={range}
+              onChange={setRange}
+              options={[
+                { value: 'MONTH', label: t.expenses.rangeMonth },
+                { value: 'LAST_MONTH', label: t.expenses.rangeLastMonth },
+                { value: 'ALL', label: t.expenses.rangeAll },
+              ]}
+            />
+
+            <Card style={{ marginTop: spacing.md, opacity: isFetching ? 0.5 : 1 }}>
+              <Text style={typography.bodyMuted}>{t.expenses.totalExpenses} · {rangeLabel(range).toLowerCase()}</Text>
+              <View style={styles.totalRow}>
+                <Text style={styles.totalValue}>{total.toFixed(0)} MAD</Text>
+                {delta && (
+                  <View style={[styles.deltaPill, delta.down ? styles.deltaPillGood : styles.deltaPillBad]}>
+                    <Ionicons
+                      name={delta.down ? 'arrow-down' : 'arrow-up'}
+                      size={11}
+                      color={delta.down ? colors.primary : colors.warning}
+                    />
+                    <Text style={[styles.deltaText, { color: delta.down ? colors.primary : colors.warning }]}>
+                      {t.expenses.deltaVsLastMonth(delta.pct)}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </Card>
+
+            <Card style={{ marginTop: spacing.sm }}>
+              <Text style={typography.h3}>{t.expenses.byPropertyTitle}</Text>
+              {byProperty.length === 0 ? (
+                <Text style={[typography.bodyMuted, { marginTop: spacing.xs }]}>{t.expenses.byPropertyEmpty}</Text>
+              ) : (
+                <View style={{ marginTop: spacing.sm, gap: spacing.sm }}>
+                  {byProperty.map((row) => (
+                    <Pressable
+                      key={row.key}
+                      style={styles.byPropertyRow}
+                      onPress={() => setPropertyFilter(propertyFilter === (row.id ?? 'GENERAL') ? null : row.id ?? 'GENERAL')}
+                    >
+                      {/* A general/business expense has no property, so it keeps
+                          the colour dot rather than a placeholder photo. */}
+                      {row.id ? (
+                        <PropertyThumb photoUrl={photoByProperty[row.id]} size={32} />
+                      ) : (
+                        <View style={[styles.propertyDot, { backgroundColor: propertyColor(row.id) }]} />
+                      )}
+                      <Text style={[typography.body, { flex: 1 }]} numberOfLines={1}>{row.name}</Text>
+                      <Text style={styles.byPropertyAmount}>{row.total.toFixed(0)} MAD</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+            </Card>
+
+            <View style={styles.chipRow}>
+              {CATEGORY_FILTERS.map((c) => (
+                <Chip key={c.value} label={c.label} active={categoryFilter === c.value} onPress={() => setCategoryFilter(c.value)} />
               ))}
             </View>
-          )}
-        </Card>
 
-        <View style={styles.chipRow}>
-          {CATEGORY_FILTERS.map((c) => (
-            <Chip key={c.value} label={c.label} active={categoryFilter === c.value} onPress={() => setCategoryFilter(c.value)} />
-          ))}
-        </View>
-
-        {error && <ErrorBanner message={error} onRetry={load} />}
-      </View>
-
-      <FlatList
+            {error && <ErrorBanner message={error} onRetry={load} />}
+          </View>
+          </View>
+        }
         data={visibleExpenses}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
@@ -269,7 +271,7 @@ export default function ExpensesScreen() {
                 <View style={styles.metaRow}>
                   <View style={[styles.propertyDot, { backgroundColor: propertyColor(item.propertyId) }]} />
                   <Text style={typography.bodyMuted} numberOfLines={1}>
-                    {item.property?.name ?? t.expenses.sharedBusinessFallback} · {new Date(item.date).toLocaleDateString(dateLocale(lang), { month: 'short', day: 'numeric' })}
+                    {item.property?.name ?? t.expenses.sharedBusinessFallback} · {new Date(item.date).toLocaleDateString(dateLocale(lang), { month: 'short', day: 'numeric', timeZone: 'UTC' })}
                   </Text>
                 </View>
                 {item.note && <Text style={[typography.caption, { marginTop: 2 }]} numberOfLines={1}>{item.note}</Text>}
@@ -302,9 +304,8 @@ export default function ExpensesScreen() {
 }
 
 const styles = StyleSheet.create({
+  listHeader: { marginBottom: spacing.md },
   header: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
   },
   totalRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
@@ -323,7 +324,7 @@ const styles = StyleSheet.create({
   byPropertyRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   byPropertyAmount: { fontWeight: '700', color: colors.ink, fontSize: 13 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
-  listContent: { paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: 100 },
+  listContent: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: 100 },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   iconCircle: {
     width: 32,

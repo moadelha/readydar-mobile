@@ -21,6 +21,7 @@ import { colors, isDark } from '@/theme';
 import { ThemeProvider, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { PushNotifications } from '@/components/push-notifications';
 import { pushSupported } from '@/lib/push';
+import { CrashScreen, ScreenBoundary } from '@/components/crash-screen';
 
 // A shared, consistent push transition — was left at the native default
 // before (fine, but each platform/screen combination could feel slightly
@@ -49,6 +50,11 @@ const CARD_TRANSITION = {
   animation: 'slide_from_right' as const,
   animationDuration: 240,
 };
+
+/** expo-router shows this if something outside the screens fails (each screen has its own, see screenLayout). */
+export function ErrorBoundary({ retry }: { retry: () => Promise<void> }) {
+  return <CrashScreen onRetry={() => void retry()} />;
+}
 
 function RootLayout() {
   // IBM Plex, the brand typeface (see src/components/text.tsx). The fonts
@@ -80,6 +86,7 @@ function RootLayout() {
             <StatusBar style={isDark ? 'light' : 'dark'} />
             {pushSupported && <PushNotifications />}
             <Stack
+              screenLayout={({ children }) => <ScreenBoundary>{children}</ScreenBoundary>}
               screenOptions={{
                 headerShown: false,
                 // Only renders on screens that opt in with headerShown: true.

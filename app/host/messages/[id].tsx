@@ -12,7 +12,8 @@ import {
   Platform,
 } from 'react-native';
 import { Text, TextInput } from '@/components/text';
-import { useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
+import { useLocalSearchParams, Stack } from 'expo-router';
+import { usePolling } from '@/lib/use-fresh';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -63,6 +64,8 @@ export default function ConversationScreen() {
   const stoppedFor = useRef<string | null>(null);
   const [translateAvailable, setTranslateAvailable] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
+  /** How many messages the screen last moved down for, and when. */
+  const shown = useRef({ count: 0, at: 0 });
   /**
    * The keyboard and the composer. The usual KeyboardAvoidingView misses
    * here: on iPhone it doesn't count the header above it, and on Android the
@@ -120,13 +123,7 @@ export default function ConversationScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, id]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-      const timer = setInterval(load, THREAD_POLL_MS);
-      return () => clearInterval(timer);
-    }, [load]),
-  );
+  usePolling(load, THREAD_POLL_MS);
 
   useEffect(() => {
     if (!token) return;
@@ -216,10 +213,13 @@ export default function ConversationScreen() {
     setIsSending(true);
     try {
       const sent = await api.messaging.send(id, text, token);
-      setMessages((prev) => [...prev, sent]);
-      setDraft('');
+      setMessages((prev) => (prev.some((x) => x.id === sent.id) ? prev : [...prev, sent]));
+      // Anything typed while it was leaving stays in the box.
+      setDraft((now) => (now.trim() === text ? '' : now));
       setAiDraft(null);
     } catch (err) {
+      // The connection dropped: it may have left all the same, so show the conversation as it is.
+      if (!(err instanceof ApiError)) void load();
       toast.show(err instanceof ApiError ? err.message : m.sendError, 'error');
     } finally {
       setIsSending(false);
@@ -359,7 +359,7 @@ export default function ConversationScreen() {
           headerRight: thread.isClosed
             ? undefined
             : () => (
-                <Pressable onPress={openActions} disabled={isActing} hitSlop={8} accessibilityLabel={m.actions}>
+                <Pressable onPress={openActions} disabled={isActing} hitSlop={8} accessibilityRole="button" accessibilityLabel={m.actions}>
                   {isActing ? (
                     <ActivityIndicator size="small" color={colors.primary} />
                   ) : (
@@ -384,7 +384,11 @@ export default function ConversationScreen() {
         ref={scrollRef}
         style={{ flex: 1, backgroundColor: colors.sand }}
         contentContainerStyle={styles.messages}
-        onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
+        // Only for a new message (and its photo loading): translating an old one mustn't jump to the end.
+        onContentSizeChange={() => {
+          if (messages.length !== shown.current.count) shown.current = { count: messages.length, at: Date.now() };
+          if (Date.now() - shown.current.at < 2000) scrollRef.current?.scrollToEnd({ animated: false });
+        }}
         keyboardShouldPersistTaps="handled"
       >
         {error && <ErrorBanner message={error} onRetry={load} />}
@@ -467,13 +471,13 @@ export default function ConversationScreen() {
           </View>
         )}
         <View style={styles.composer}>
-          <Pressable onPress={chooseAttachment} disabled={isUploading} style={styles.roundButton} accessibilityLabel={m.attach}>
+          <Pressable onPress={chooseAttachment} disabled={isUploading} style={styles.roundButton} accessibilityRole="button" accessibilityLabel={m.attach}>
             {isUploading ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="image-outline" size={19} color={colors.inkMuted} />}
           </Pressable>
           <Pressable
             onPress={toggleQuickReplies}
             style={[styles.roundButton, showQuick && styles.roundButtonActive]}
-            accessibilityLabel={m.templates.quickReplies}
+            accessibilityRole="button" accessibilityLabel={m.templates.quickReplies}
           >
             <Ionicons name="flash-outline" size={18} color={showQuick ? colors.primary : colors.inkMuted} />
           </Pressable>
@@ -490,7 +494,7 @@ export default function ConversationScreen() {
             onPress={send}
             disabled={!draft.trim() || isSending}
             style={[styles.sendButton, (!draft.trim() || isSending) && { opacity: 0.4 }]}
-            accessibilityLabel={m.send}
+            accessibilityRole="button" accessibilityLabel={m.send}
           >
             {isSending ? <ActivityIndicator size="small" color={colors.onPrimary} /> : <Ionicons name="send" size={17} color={colors.onPrimary} />}
           </Pressable>

@@ -37,7 +37,7 @@ import {
   UPCOMING_CHECKIN_WINDOW_MS,
 } from '@/lib/status';
 import { stayLabel } from '@/lib/checkin-groups';
-import { todayIso, addDaysIso, dateLocale, eventGuestName } from '@/lib/calendar-visuals';
+import { todayIso, addDaysIso, dateLocale, eventGuestName, parseDateOnly } from '@/lib/calendar-visuals';
 import { addDismissed, clearDismissed, pruneDismissed } from '@/lib/dismissed';
 import { readHomeCache, writeHomeCache } from '@/lib/home-cache';
 import {
@@ -59,6 +59,7 @@ import { useHostAccess } from '@/lib/access';
 import { ChannelRequestsCard } from '@/components/channel-requests';
 import { SendLinkOnChannel } from '@/components/send-link-on-channel';
 import { rtlFlip } from '@/lib/rtl';
+import { useFresh } from '@/lib/use-fresh';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { TimeRequestRow, shiftTime, timeSlots } from '@/components/time-request';
 import { formatClock } from '@/lib/dates';
@@ -156,11 +157,13 @@ function idCount(c: PendingCheckIn | AllCheckIn) {
  * How many whole calendar days away a date is — negative for the past.
  * Compared by day rather than elapsed hours, so a stay starting at 15:00
  * today reads "today" at 9am instead of "tomorrow" just because it's more
- * than 24h out by the clock.
+ * than 24h out by the clock. Stay dates are calendar days stored as UTC
+ * midnight, so only the date part is read: in local time they're the day
+ * before for anyone west of Greenwich.
  */
 function daysAway(iso: string) {
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.round((startOfDay(new Date(iso)) - startOfDay(new Date())) / (24 * 60 * 60 * 1000));
+  return Math.round((startOfDay(parseDateOnly(iso)) - startOfDay(new Date())) / (24 * 60 * 60 * 1000));
 }
 
 /** The short pill that sits on a check-in's photo: "Today", "Tomorrow", or the date. */
@@ -170,7 +173,7 @@ function arrivalBadge(iso: string, t: Dict, lang: Lang): { label: string; tone: 
   if (days === 0) return { label: t.relativeDate.today, tone: 'primary' };
   if (days === 1) return { label: t.relativeDate.tomorrow, tone: 'accent' };
   return {
-    label: new Date(iso).toLocaleDateString(dateLocale(lang), { day: 'numeric', month: 'short' }),
+    label: parseDateOnly(iso).toLocaleDateString(dateLocale(lang), { day: 'numeric', month: 'short' }),
     tone: 'accent',
   };
 }
@@ -179,7 +182,7 @@ function arrivalBadge(iso: string, t: Dict, lang: Lang): { label: string; tone: 
 function arrivalPhrase(iso: string, t: Dict, lang: Lang) {
   const days = daysAway(iso);
   // The app's language, not the phone's (a French card read "Demain · Tue, Nov 17").
-  const date = new Date(iso).toLocaleDateString(dateLocale(lang), { weekday: 'short', day: 'numeric', month: 'short' });
+  const date = parseDateOnly(iso).toLocaleDateString(dateLocale(lang), { weekday: 'short', day: 'numeric', month: 'short' });
   if (days === 0) return t.relativeDate.todayAt(date);
   if (days === 1) return t.relativeDate.tomorrowAt(date);
   if (days === -1) return t.relativeDate.yesterdayAt(date);
@@ -404,11 +407,7 @@ function HostDashboardScreen() {
     });
   }, [userId]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   /** The full property record per id — `getStatusOverview` returns it, which is what gives every row a photo, a city and a check-in time without a second request. */
   const propertyById = useMemo(() => {
@@ -1457,6 +1456,8 @@ function HostDashboardScreen() {
                 const time = checkInTimeLabel(property, lang);
                 return (
                   <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetScroll}>
+                    {/* The page's own banner is behind this sheet. */}
+                    {error && <ErrorBanner message={error} />}
                     <View style={styles.sheetHeader}>
                       <PropertyThumb photoUrl={propertyCoverUrl(property, 200)} size={64} />
                       <View style={{ flex: 1 }}>

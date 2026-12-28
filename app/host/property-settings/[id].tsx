@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { Text } from '@/components/text';
 import { Stack, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -86,10 +86,16 @@ function PropertySettingsInner() {
     setAccess((prev) => ({ ...prev, [key]: value }));
   };
 
+  /** Filled in once: coming back from adding a cleaner must not wipe what was typed here. */
+  const filled = useRef(false);
   const load = useCallback(async () => {
     if (!session || !id) return;
     setError(null);
     try {
+      if (filled.current) {
+        setContacts(await api.cleaningContacts.list(session.accessToken));
+        return;
+      }
       const [p, contactList] = await Promise.all([
         api.properties.getOne(id, session.accessToken),
         api.cleaningContacts.list(session.accessToken),
@@ -112,6 +118,7 @@ function PropertySettingsInner() {
       setAutomationMode(p.automationMode ?? 'OFF');
       setDefaultCleaningContactId(p.defaultCleaningContactId ?? null);
       setDefaultServiceType(p.defaultServiceType ?? null);
+      filled.current = true;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : ps.loadError);
     }
@@ -129,7 +136,7 @@ function PropertySettingsInner() {
     setError(null);
     setSaved(false);
 
-    const trimmedRate = nightlyRate.trim();
+    const trimmedRate = nightlyRate.replace(',', '.').replace(/\s/g, '');
     const parsedRate = trimmedRate === '' ? null : Number(trimmedRate);
     if (parsedRate !== null && (Number.isNaN(parsedRate) || parsedRate < 0)) {
       setError(ps.invalidRate);

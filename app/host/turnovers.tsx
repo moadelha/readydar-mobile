@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking } from 'react-native';
 import { Text } from '@/components/text';
-import { Stack, useRouter, useFocusEffect } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, PendingTurnoverItem, propertyCoverUrl } from '@/lib/api';
 import { PropertyThumb } from '@/components/host-ui';
@@ -65,11 +66,7 @@ export default function TurnoversScreen() {
     }
   }, [session]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   async function handleConfirm(row: Row) {
     if (!session) return;

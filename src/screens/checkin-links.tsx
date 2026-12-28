@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Alert, Modal, Platform, TextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Pressable, Linking, Alert, Modal, Platform, TextInput, KeyboardAvoidingView } from 'react-native';
 import { Text } from '@/components/text';
-import { useFocusEffect, useRouter, Stack } from 'expo-router';
+import { useRouter, Stack } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import * as Clipboard from 'expo-clipboard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -86,11 +87,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
     }
   }, [session, t]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   const places = useMemo(() => {
     const m = new Map<string, { name: string; photoUrl: string | null }>();
@@ -802,6 +799,8 @@ function LinkSheet({
 
   return (
     <Modal visible animationType="slide" transparent onRequestClose={onClose}>
+      {/* The welcome message is typed here: keep it above the keyboard. */}
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel={s.close}>
         <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]} onStartShouldSetResponder={() => true}>
           <View style={styles.grabber} />
@@ -925,6 +924,7 @@ function LinkSheet({
           </ScrollView>
         </View>
       </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

@@ -9,6 +9,7 @@ import {
   readStoredSession,
   writeStoredSession,
   clearStoredSession,
+  saveHeldSession,
   registerForceLogoutHandler,
   registerSessionRefreshHandler,
 } from './api';
@@ -88,7 +89,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     check();
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') check();
+      if (state !== 'active') return;
+      void saveHeldSession();
+      check();
     });
     return () => sub.remove();
   }, [sessionToken, router]);
@@ -155,14 +158,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     if (session) {
       // Before the session goes: the API needs it to know whose phone this was.
-      await unregisterPush(session.accessToken);
-      try {
+      const tellServer = async () => {
+        await unregisterPush(session.accessToken);
         // The stored pair: a silent refresh rotates it without touching `session`.
         const stored = await readStoredSession();
         await api.auth.logout((stored ?? session).refreshToken);
-      } catch {
-        // Best-effort — clear locally regardless.
-      }
+      };
+      // Best-effort, and never a long wait on a bad connection: signed out here regardless.
+      await Promise.race([tellServer().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))]);
     }
     await clearStoredSession();
     setSession(null);

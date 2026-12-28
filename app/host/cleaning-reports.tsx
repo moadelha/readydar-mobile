@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert, Linking } from 'react-native';
+import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert, Linking, Platform } from 'react-native';
 import { Text } from '@/components/text';
 import { useLocalSearchParams, useFocusEffect, useRouter, Stack } from 'expo-router';
 import { useAuth, ApiError } from '@/lib/auth-context';
@@ -81,11 +81,18 @@ export default function CleaningReportsScreen() {
   async function handleStartNew() {
     if (!session || !propertyId || isCreating) return;
     if (cleaningReportsEnabled === false) {
-      // Plans are bought on the website (no in-app purchase) — the button opens it.
-      Alert.alert(t.cleaningReports.upgradeTitle, t.cleaningReports.upgradeBody, [
-        { text: t.cleaningReports.back, style: 'cancel' },
-        { text: planStrings.seePlans, onPress: () => Linking.openURL(`${WEB_URL}/host/billing#addons`) },
-      ]);
+      // Plans are bought on the website (no in-app purchase). App Store rule
+      // 3.1.1/3.1.3(f): on iPhone, no link or call to action to buy outside the app.
+      Alert.alert(
+        t.cleaningReports.upgradeTitle,
+        t.cleaningReports.upgradeBody,
+        Platform.OS === 'ios'
+          ? [{ text: t.cleaningReports.back, style: 'cancel' }]
+          : [
+              { text: t.cleaningReports.back, style: 'cancel' },
+              { text: planStrings.seePlans, onPress: () => Linking.openURL(`${WEB_URL}/host/billing#addons`) },
+            ],
+      );
       return;
     }
     setIsCreating(true);

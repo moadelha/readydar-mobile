@@ -616,6 +616,7 @@ export default function CleaningReportDetailScreen() {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
+                  timeZone: 'UTC',
                 })}
                 {nextGuest.checkInTime ? ` · ${t.cleaningReports.checkInAt(nextGuest.checkInTime)}` : ''}
               </Text>

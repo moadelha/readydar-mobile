@@ -105,7 +105,17 @@ export type LoginAnswer =
   | { requiresTwoFactor: true }
   | { requiresTwoFactorSetup: true };
 
+/**
+ * The session as last read or saved. The iPhone's keychain can't be read or
+ * written while the phone is locked: a refresh at that moment used to find
+ * "no session" and sign the host out.
+ */
+let heldSession: StoredSession | null = null;
+/** Saving it failed (locked phone): tried again when the app comes back, see saveHeldSession. */
+let unsaved = false;
+
 export async function readStoredSession(): Promise<StoredSession | null> {
+  if (heldSession) return heldSession;
   try {
     const raw = await SecureStore.getItemAsync(SESSION_KEY);
     if (!raw) return null;
@@ -119,7 +129,8 @@ export async function readStoredSession(): Promise<StoredSession | null> {
       return null;
     }
     noteToken(stored.accessToken, false);
-    return stored as StoredSession;
+    heldSession = stored as StoredSession;
+    return heldSession;
   } catch {
     return null;
   }
@@ -127,12 +138,26 @@ export async function readStoredSession(): Promise<StoredSession | null> {
 
 export async function writeStoredSession(session: StoredSession) {
   noteToken(session.accessToken, true);
-  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+  heldSession = session;
+  try {
+    await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+    unsaved = false;
+  } catch {
+    // Kept in memory: the server has already replaced the old refresh token.
+    unsaved = true;
+  }
+}
+
+/** Saves a session that couldn't be written while the phone was locked. */
+export async function saveHeldSession() {
+  if (unsaved && heldSession) await writeStoredSession(heldSession);
 }
 
 export async function clearStoredSession() {
   latestToken = null;
-  await SecureStore.deleteItemAsync(SESSION_KEY);
+  heldSession = null;
+  unsaved = false;
+  await SecureStore.deleteItemAsync(SESSION_KEY).catch(() => {});
   await clearHomeCache();
   await clearDeskCache();
   await clearPlanCache();
@@ -195,6 +220,56 @@ export async function freshToken(token: string): Promise<string> {
   return refreshed.token ?? current;
 }
 
+// --- Requests that can't hang ----------------------------------------------------
+
+/** A phone that moved from Wi-Fi to a dead signal can leave a request open for minutes. */
+const READ_TIMEOUT_MS = 25_000;
+/** Longer: saving can wait on Airbnb or Booking.com. */
+const WRITE_TIMEOUT_MS = 60_000;
+const UPLOAD_TIMEOUT_MS = 180_000;
+
+/** fetch, given up after `ms`. Fails like "no network" does, so screens show their own message. */
+async function fetchWithin(ms: number, url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) throw new RequestTimeout();
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+class RequestTimeout extends TypeError {
+  constructor() {
+    super('Network request timed out');
+  }
+}
+
+/** The server is being restarted (an update going live), not refusing. */
+const RESTARTING = [502, 503, 504];
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A read is tried once more when the connection drops (the first request
+ * after the phone wakes often does) or the server is restarting. Never a
+ * save: the first one may have gone through.
+ */
+async function send(url: string, init: RequestInit): Promise<Response> {
+  if (init.method !== 'GET') return fetchWithin(WRITE_TIMEOUT_MS, url, init);
+  try {
+    const res = await fetchWithin(READ_TIMEOUT_MS, url, init);
+    if (!RESTARTING.includes(res.status)) return res;
+    await wait(1500);
+  } catch (err) {
+    if (err instanceof RequestTimeout) throw err;
+    await wait(500);
+  }
+  return fetchWithin(READ_TIMEOUT_MS, url, init);
+}
+
 // --- Silent token refresh ----------------------------------------------------
 
 /** `rejected`: the API said the refresh token is no good, so the session is over. Neither: it couldn't be asked. */
@@ -238,7 +313,7 @@ async function refreshAccessToken(): Promise<RefreshResult> {
     if (!stored?.refreshToken) return { token: null, rejected: true };
 
     try {
-      const res = await fetch(`${API_URL}/auth/refresh`, {
+      const res = await fetchWithin(READ_TIMEOUT_MS, `${API_URL}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken: stored.refreshToken }),
@@ -248,6 +323,8 @@ async function refreshAccessToken(): Promise<RefreshResult> {
       if (!res.ok) return { token: null, rejected: [400, 401, 403].includes(res.status) };
 
       const data = await res.json();
+      // Signed out (or someone else signed in) while this was on its way: don't bring it back.
+      if (heldSession?.refreshToken !== stored.refreshToken) return { token: null, rejected: false };
       const next: StoredSession = {
         accessToken: data.accessToken,
         refreshToken: data.refreshToken,
@@ -278,7 +355,7 @@ async function request<T>(path: string, options: RequestOptions = {}, isRetry = 
   if (options.token && !isRetry && !path.startsWith('/auth/')) {
     options = { ...options, token: await freshToken(options.token) };
   }
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await send(`${API_URL}${path}`, {
     method: options.method ?? 'GET',
     headers: {
       'Content-Type': 'application/json',
@@ -311,10 +388,6 @@ async function request<T>(path: string, options: RequestOptions = {}, isRetry = 
   return data as T;
 }
 
-function requestPut<T>(path: string, body: unknown, token: string): Promise<T> {
-  return request<T>(path, { method: 'PUT', body, token });
-}
-
 /** A file picked via expo-image-picker, ready to attach to a multipart request. */
 export interface PickedFile {
   uri: string;
@@ -337,7 +410,7 @@ async function requestForm<T>(
   }
   if (options.token && !isRetry) options = { ...options, token: await freshToken(options.token) };
 
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetchWithin(UPLOAD_TIMEOUT_MS, `${API_URL}${path}`, {
     method: options.method ?? 'POST',
     headers: {
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),

@@ -2,7 +2,8 @@ import { joinExtensions } from '@/lib/extend-stay';
 import { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet, FlatList, RefreshControl, Pressable, Alert, TextInput, ScrollView } from 'react-native';
 import { Text } from '@/components/text';
-import { useRouter, useFocusEffect, Stack } from 'expo-router';
+import { useRouter, Stack } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CalendarEvent, Property, PropertyStatusItem, propertyCoverUrl } from '@/lib/api';
 import { FirstRun } from '@/components/first-run';
@@ -68,11 +69,7 @@ export default function PropertiesScreen({ pushed = false }: { pushed?: boolean 
     }
   }, [session, t]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   const locale = dateLocale(lang);
   const day = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', timeZone: 'UTC' });

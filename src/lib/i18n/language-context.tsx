@@ -51,7 +51,7 @@ async function applyDirection(lang: Lang) {
 }
 
 /** The phone's language when it's one of ours, else English. */
-function phoneLang(): Lang {
+export function phoneLang(): Lang {
   try {
     const code = Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
     return code === 'fr' ? 'FR' : code === 'ar' ? 'AR' : 'EN';

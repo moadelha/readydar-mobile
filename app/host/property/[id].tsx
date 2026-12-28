@@ -12,7 +12,9 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Text } from '@/components/text';
-import { useLocalSearchParams, useFocusEffect, useRouter, Stack } from 'expo-router';
+import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
+import { useFresh } from '@/lib/use-fresh';
+import { todayIso } from '@/lib/calendar-visuals';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import {
@@ -27,14 +29,14 @@ import {
   checkInPdfUrl,
   contractPdfUrl,
 } from '@/lib/api';
-import { Screen, Card, LoadingScreen, StatusBadge, TextField, ErrorBanner, PhotoViewerModal } from '@/components/ui';
+import { Screen, Card, LoadingScreen, TextField, ErrorBanner, PhotoViewerModal } from '@/components/ui';
 import { Button } from '@/components/Button';
 import { colors, radius, spacing, typography } from '@/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { downloadAndShare } from '@/lib/files';
 import { bucketOf, groupByMonth } from '@/lib/checkin-groups';
 import { rtlFlip } from '@/lib/rtl';
-import { PROPERTY_STATUS_TONE, PropertyStatus } from '@/lib/status';
+import { PropertyStatus } from '@/lib/status';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { useHostAccess } from '@/lib/access';
@@ -245,11 +247,7 @@ export default function PropertyDetailScreen() {
     return () => { cancelled = true; };
   }, [session]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useFresh(load);
 
   /** The next stays with a check-in link, soonest first — the Overview tab shows three. */
   const upcomingStays = useMemo(
@@ -263,7 +261,7 @@ export default function PropertyDetailScreen() {
 
   /** The next guest to arrive (today or later), for the status card. */
   const nextArrival = useMemo(() => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIso();
     return upcomingStays.find((c) => c.expectedCheckIn.slice(0, 10) >= today) ?? null;
   }, [upcomingStays]);
 
@@ -1405,7 +1403,7 @@ const styles = StyleSheet.create({
   statusDot: { width: 6, height: 6, borderRadius: 3 },
   statusText: { fontSize: 12, lineHeight: 16, fontWeight: '500' },
   // Lines up under the guest's name, past the date block (44 + 12 gap + 14 padding).
-  stayPanel: { paddingLeft: 70, paddingRight: 14, paddingBottom: 14 },
+  stayPanel: { paddingStart: 70, paddingEnd: 14, paddingBottom: 14 },
   panelNote: { ...typography.caption, color: colors.inkMuted, marginBottom: spacing.sm },
   panelActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
   panelLink: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, alignSelf: 'flex-start' },

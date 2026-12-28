@@ -79,7 +79,18 @@ export default function PayScreen() {
       router.back();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NO_SHIFT') setNeedShift(true);
-      else setError(err instanceof ApiError ? err.message : s.paymentError);
+      else {
+        // The connection dropped: the payment may be saved all the same. Look before asking for it again.
+        const known = new Set(balance.entries.map((e) => e.id));
+        const now = err instanceof ApiError ? null : await api.frontDesk.balance(ref, session.accessToken).catch(() => null);
+        if (now?.entries.some((e) => !known.has(e.id) && Math.abs(e.amount - value) < 0.01 && e.method === method && e.direction === 'IN')) {
+          toast.show(s.paymentSaved);
+          router.back();
+          return;
+        }
+        if (now) setBalance(now);
+        setError(err instanceof ApiError ? err.message : s.paymentError);
+      }
     } finally {
       setBusy(false);
     }

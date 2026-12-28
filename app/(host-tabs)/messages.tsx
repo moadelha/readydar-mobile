@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, FlatList, Pressable, RefreshControl } from 'react-native';
 import { Text } from '@/components/text';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { usePolling } from '@/lib/use-fresh';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Screen, ErrorBanner, EmptyState, SegmentedControl, SkeletonListItem, AnimatedPressable } from '@/components/ui';
 import { ChannelMark } from '@/components/channel-mark';
@@ -50,13 +51,18 @@ export default function MessagesScreen() {
       .catch(() => {});
   }, [token, canMessages]);
 
+  /** The filter changed while a list was on its way: that one is dropped. */
+  const wanted = useRef(status);
+  wanted.current = status;
   const load = useCallback(async () => {
     if (!token || !canMessages) return;
     try {
-      setThreads(await api.messaging.listThreads(status, token));
+      const list = await api.messaging.listThreads(status, token);
+      if (wanted.current !== status) return;
+      setThreads(list);
       setError(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : m.loadError);
+      if (wanted.current === status) setError(err instanceof ApiError ? err.message : m.loadError);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, canMessages, status]);
@@ -65,12 +71,10 @@ export default function MessagesScreen() {
   // keep polling only while this tab is the one on screen.
   useFocusEffect(
     useCallback(() => {
-      load();
       refreshUnread();
-      const timer = setInterval(load, LIST_POLL_MS);
-      return () => clearInterval(timer);
-    }, [load, refreshUnread]),
+    }, [refreshUnread]),
   );
+  usePolling(load, LIST_POLL_MS);
 
   // Read again when coming back from its page.
   useFocusEffect(

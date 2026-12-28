@@ -23,21 +23,26 @@ const CATEGORY_OPTIONS = Object.keys(EXPENSE_CATEGORY_LABELS) as ExpenseCategory
 type ScopeMode = 'SINGLE' | 'MULTIPLE' | 'BUSINESS';
 type SplitMode = 'EQUAL' | 'CUSTOM';
 
+/** To the centime, without floating-point leftovers (0.1 + 0.2). */
+const cents = (n: number) => Math.round(n * 100) / 100;
+
 function yesterdayIso() {
   return addDaysIso(todayIso(), -1);
 }
 
-/** Split a whole-MAD total evenly across `ids`, distributing the leftover
- * MAD (from integer division) one-by-one so every property gets a share and
- * the shares always sum back to exactly `total`. */
+/** Split a total evenly across `ids`, giving the leftover out one by one so
+ * the shares always sum back to exactly `total`. A whole amount splits in
+ * whole MAD, one with centimes to the centime. */
 function equalSplit(total: number, ids: string[]): Record<string, number> {
   const n = ids.length;
   if (n === 0) return {};
-  const base = Math.floor(total / n);
-  const remainder = total - base * n;
+  const unit = Number.isInteger(total) ? 1 : 100;
+  const units = Math.round(total * unit);
+  const base = Math.floor(units / n);
+  const remainder = units - base * n;
   const shares: Record<string, number> = {};
   ids.forEach((id, i) => {
-    shares[id] = base + (i < remainder ? 1 : 0);
+    shares[id] = (base + (i < remainder ? 1 : 0)) / unit;
   });
   return shares;
 }
@@ -100,15 +105,27 @@ export default function NewExpenseScreen() {
   }
 
   const equalShares = useMemo(
-    () => (isValidAmount ? equalSplit(Math.round(amountNumber), multiPropertyIds) : {}),
+    () => (isValidAmount ? equalSplit(cents(amountNumber), multiPropertyIds) : {}),
     [isValidAmount, amountNumber, multiPropertyIds],
   );
 
   const customSum = useMemo(
-    () => multiPropertyIds.reduce((sum, id) => sum + (Number(customAmounts[id]) || 0), 0),
+    () => cents(multiPropertyIds.reduce((sum, id) => sum + (Number(customAmounts[id]) || 0), 0)),
     [multiPropertyIds, customAmounts],
   );
-  const customMatchesTotal = isValidAmount && Math.round(amountNumber) === customSum;
+  const customMatchesTotal = isValidAmount && cents(amountNumber) === customSum;
+
+  /** Expenses of a split that stopped halfway, still to be taken back. */
+  const halfSaved = useRef<string[]>([]);
+  async function undoHalfSaved() {
+    while (session && halfSaved.current.length) {
+      await api.expenses.remove(halfSaved.current[0], session.accessToken).catch((err) => {
+        // Already gone counts as undone.
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+      });
+      halfSaved.current.shift();
+    }
+  }
 
   async function handleSubmit(another = false) {
     if (!session) return;
@@ -138,11 +155,21 @@ export default function NewExpenseScreen() {
         // properties" entry becomes one create call per selected property,
         // each carrying its share of the total.
         const shares = splitMode === 'EQUAL' ? equalShares : Object.fromEntries(multiPropertyIds.map((id) => [id, Number(customAmounts[id]) || 0]));
-        for (const id of multiPropertyIds) {
-          await api.expenses.create(
-            { category, amount: shares[id] ?? 0, date, propertyId: id, note: note || undefined },
-            session.accessToken,
-          );
+        // All or nothing: trying again after half were saved would record those twice.
+        await undoHalfSaved();
+        try {
+          for (const id of multiPropertyIds) {
+            const one = await api.expenses.create(
+              { category, amount: shares[id] ?? 0, date, propertyId: id, note: note || undefined },
+              session.accessToken,
+            );
+            halfSaved.current.push(one.id);
+          }
+          halfSaved.current = [];
+        } catch (err) {
+          // No connection to undo them now: done before the next try.
+          await undoHalfSaved().catch(() => {});
+          throw err;
         }
       }
       AsyncStorage.setItem(LAST_KEY, JSON.stringify({ propertyId: scopeMode === 'SINGLE' ? propertyId : null, category })).catch(() => {});
@@ -314,8 +341,8 @@ export default function NewExpenseScreen() {
                           <View style={styles.splitInputWrap}>
                             <TextInput
                               value={customAmounts[id] ?? ''}
-                              onChangeText={(v) => setCustomAmounts((prev) => ({ ...prev, [id]: v }))}
-                              keyboardType="number-pad"
+                              onChangeText={(v) => setCustomAmounts((prev) => ({ ...prev, [id]: v.replace(',', '.') }))}
+                              keyboardType="decimal-pad"
                               placeholder="0"
                               placeholderTextColor={colors.inkFaint}
                               style={styles.splitInput}
@@ -330,7 +357,7 @@ export default function NewExpenseScreen() {
 
                 {splitMode === 'CUSTOM' && isValidAmount && (
                   <Text style={[typography.caption, { marginTop: spacing.sm, color: customMatchesTotal ? colors.primary : colors.danger }]}>
-                    {t.expenseNew.splitAllocated(customSum, Math.round(amountNumber))}
+                    {t.expenseNew.splitAllocated(customSum, cents(amountNumber))}
                     {customMatchesTotal ? t.expenseNew.splitMatches : ''}
                   </Text>
                 )}
