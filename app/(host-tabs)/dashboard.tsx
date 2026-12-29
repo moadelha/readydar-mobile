@@ -57,6 +57,7 @@ import { FirstRun } from '@/components/first-run';
 import { useSetupStrings } from '@/lib/i18n/setup-strings';
 import { useHostAccess } from '@/lib/access';
 import { ChannelRequestsCard } from '@/components/channel-requests';
+import { GapNightsToday } from '@/components/gap-nights-today';
 import { SendLinkOnChannel } from '@/components/send-link-on-channel';
 import { rtlFlip } from '@/lib/rtl';
 import { useFresh } from '@/lib/use-fresh';
@@ -1022,6 +1023,9 @@ function HostDashboardScreen() {
 
             {/* Airbnb requests waiting for an answer (Pro): pre-approve an inquiry right here. */}
             <ChannelRequestsCard />
+
+            {/* Gap nights to confirm (Pro, "Ask me first"). */}
+            <GapNightsToday refreshing={refreshing} />
 
             {/* ---------------------------------------------------------- */}
             {/* Next check-ins                                              */}

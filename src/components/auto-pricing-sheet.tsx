@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useRouter } from 'expo-router';
 import { View, StyleSheet, Pressable, Modal, ScrollView, Switch, KeyboardAvoidingView, Platform } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +10,8 @@ import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, AutoPricingState } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useProStrings } from '@/lib/i18n/pro-strings';
+import { useGapStrings } from '@/lib/i18n/gap-strings';
+import { rtlFlip } from '@/lib/rtl';
 import { useHostAccess } from '@/lib/access';
 import { NO_SELLING } from '@/lib/store-rules';
 import { usePlanConsole } from '@/lib/plan-console';
@@ -52,6 +55,8 @@ export function AutoPricingSheet({
   const { isManager, has } = useHostAccess();
   const { isPro, businessType } = usePlanConsole();
   const toast = useToast();
+  const router = useRouter();
+  const gs = useGapStrings();
   const onPlan = isPro || businessType === 'HOSTEL';
 
   const [state, setState] = useState<AutoPricingState | null>(null);
@@ -208,6 +213,23 @@ export function AutoPricingSheet({
                       </View>
                       <Switch value={minStays} onValueChange={setMinStays} disabled={!canEdit} trackColor={{ true: colors.primary, false: colors.lineStrong }} />
                     </View>
+                  )}
+
+                  {state.wholePlace && canEdit && (
+                    <Pressable
+                      onPress={() => {
+                        onClose();
+                        router.push(`/host/gap-nights?propertyId=${target.propertyId}` as any);
+                      }}
+                      style={[styles.switchRow, { paddingVertical: spacing.sm }]}
+                      accessibilityRole="button"
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.switchText}>{gs.title}</Text>
+                        <Text style={typography.caption}>{gs.menuDesc}</Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color={colors.inkFaint} style={rtlFlip} />
+                    </Pressable>
                   )}
 
                   {error && <ErrorBanner message={error} />}

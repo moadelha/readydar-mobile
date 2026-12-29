@@ -23,6 +23,7 @@ import { useDeskStrings } from '@/lib/i18n/desk-strings';
 import { rtlFlip } from '@/lib/rtl';
 import { useNavStrings } from '@/lib/i18n/nav-strings';
 import { useSettingsStrings } from '@/lib/i18n/settings-strings';
+import { useGapStrings } from '@/lib/i18n/gap-strings';
 
 type Entry = { icon: string; photo?: string | null; label: string; description: string; path: string; visible: boolean; badge?: { label: string; tone: Tone } | null };
 
@@ -46,6 +47,7 @@ export default function MoreScreen() {
   const ls = useListStrings();
   const ns = useNavStrings();
   const ss = useSettingsStrings();
+  const gs = useGapStrings();
   /** Apartment hosts' places, for Your places (the Properties tab is gone). */
   const [places, setPlaces] = useState<{ id: string; name: string; photo: string | null }[]>([]);
   /** Counts for the header and the badges; each one is optional, so a failure just hides it. */
@@ -132,6 +134,8 @@ export default function MoreScreen() {
           visible: true,
           badge: stats.unanswered > 0 ? { label: ls.toAnswer(stats.unanswered), tone: 'accent' } : null,
         },
+        // Hostels rent rooms: the few with a whole place open it from Automatic prices.
+        { icon: 'moon-outline', label: gs.title, description: gs.menuDesc, path: '/host/gap-nights', visible: isManager && isPro && !isHostel },
         // On Pro (and for hostels) Expenses isn't a tab — see (host-tabs)/_layout.tsx.
         { icon: 'receipt-outline', label: t.tabsHost.expenses, description: ms.expensesDesc, path: '/expenses', visible: (canMessages || isHostel) && has('EXPENSES') },
         // Hostels: the same two open from the Desk's shortcuts (the bed plan is their Calendar tab).

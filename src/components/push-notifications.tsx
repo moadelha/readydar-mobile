@@ -13,10 +13,13 @@ import { registerPushForSession } from '@/lib/push';
  */
 /**
  * "Check-in filled" points at the property (what older app versions open);
- * this version opens that guest's filled check-in instead.
+ * this version opens that guest's filled check-in instead. The same for gap
+ * nights to confirm, or just opened: their own screen.
  */
 function openTarget(url: string) {
   const m = url.match(/^\/host\/property\/([^/?]+)\?(?:.*&)?checkin=([^&]+)/);
+  const gaps = url.match(/^\/host\/property\/([^/?]+)\?(?:.*&)?gaps=1/);
+  if (gaps) return `/host/gap-nights?propertyId=${gaps[1]}`;
   return m ? `/host/checkin/${m[2]}?propertyId=${m[1]}` : url;
 }
 

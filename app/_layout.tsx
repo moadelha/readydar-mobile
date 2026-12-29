@@ -117,6 +117,8 @@ function RootLayout() {
               <Stack.Screen name="host/desk/new-stay" options={{ presentation: 'modal' }} />
               <Stack.Screen name="host/desk/register" options={{ presentation: 'card' }} />
               <Stack.Screen name="host/desk/pay" options={{ presentation: 'card' }} />
+              <Stack.Screen name="host/gap-nights" options={{ presentation: 'card' }} />
+              <Stack.Screen name="host/gap-settings" options={{ presentation: 'card' }} />
               <Stack.Screen name="host/cash" options={{ presentation: 'card' }} />
               <Stack.Screen name="host/activities" options={{ presentation: 'card' }} />
               <Stack.Screen name="host/activity/[id]" options={{ presentation: 'card' }} />

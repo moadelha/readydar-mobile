@@ -1119,6 +1119,32 @@ export interface AutoPricingState {
   restored?: number;
 }
 
+/** Gap nights: free nights between two stays, too few for the minimum stay. */
+export type GapMode = 'OFF' | 'ASK' | 'AUTO';
+export interface GapItem {
+  /** The gap's own first night: what names it, with `to`. `from` is the first one still ahead. */
+  start: string;
+  from: string;
+  to: string;
+  nights: number;
+  minStay: number;
+  /** To confirm, open for booking, left alone, or opening at the next hourly check. */
+  status: 'ASK' | 'OPEN' | 'LEFT' | 'SOON';
+  /** For all its nights: the host's own price, and as a gap. */
+  basePrice: number | null;
+  price: number | null;
+}
+export interface GapPlace {
+  propertyId: string;
+  name: string;
+  currency: string;
+  nightlyRate: number | null;
+  mode: GapMode;
+  percent: number;
+  items: GapItem[];
+}
+type GapState = { gaps: { mode: GapMode; percent: number; items: GapItem[] } | null };
+
 /** One night's price and restrictions (GET /properties/:id/rates). */
 export interface RateDay {
   date: string;
@@ -1819,6 +1845,15 @@ export const api = {
       body: { enabled?: boolean; minStays?: boolean; limits?: { roomTypeId: string | null; min: number; max: number | null }[] },
       token: string,
     ) => request<AutoPricingState>(`/insights/${propertyId}/auto`, { method: 'PUT', body, token }),
+  },
+  /** Gap nights on places rented whole (Pro and Hostel plans, owner and managers). */
+  gapNights: {
+    /** Every place with its setting and gaps; `waiting`: only the gaps to confirm. */
+    list: (token: string, waiting = false) => request<GapPlace[]>(`/insights/gaps${waiting ? '?waiting=1' : ''}`, { token }),
+    set: (propertyId: string, body: { mode: GapMode; percent: number }, token: string) =>
+      request<GapState>(`/insights/${propertyId}/gaps`, { method: 'PUT', body, token }),
+    decide: (propertyId: string, body: { from: string; to: string; open: boolean }, token: string) =>
+      request<GapState>(`/insights/${propertyId}/gaps/decide`, { method: 'POST', body, token }),
   },
   /** Hostels' cash drawer: shifts, money in and out (MAD). */
   cashDesk: {
