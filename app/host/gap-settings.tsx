@@ -142,6 +142,7 @@ export default function GapSettingsScreen() {
 
             {mode !== 'OFF' && (
               <>
+                <Text style={[typography.bodyMuted, { marginTop: spacing.md }]}>{s.oneNight}</Text>
                 <Text style={styles.priceTitle}>{s.priceTitle}</Text>
                 <View style={styles.stepper}>
                   <StepButton icon="remove" label={s.priceDown} onPress={() => step(-STEP)} disabled={busy || percent <= -LIMIT} />

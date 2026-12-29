@@ -99,7 +99,7 @@ export function GapNightCard({
       </View>
 
       <View style={{ marginTop: spacing.sm }}>
-        {change(s.minStay, s.nights(gap.minStay), left ? null : s.nights(gap.nights))}
+        {change(s.minStay, s.nights(gap.minStay), left ? null : s.nights(1))}
         {gap.basePrice != null && change(s.price(gap.nights), priced ? gap.basePrice.toLocaleString(dateLocale(lang), { maximumFractionDigits: 2 }) : money(gap.basePrice), priced ? money(gap.price!) : null)}
       </View>
 

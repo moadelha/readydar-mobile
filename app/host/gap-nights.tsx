@@ -1,14 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Pressable } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text } from '@/components/text';
 import { Button } from '@/components/Button';
 import { GapNightCard } from '@/components/gap-night-card';
 import { NoAccess } from '@/components/no-access';
 import { Screen, Card, EmptyState, ErrorBanner, SkeletonListItem } from '@/components/ui';
 import { useHostAccess } from '@/lib/access';
-import { api, GapItem, GapPlace, propertyCoverUrl } from '@/lib/api';
+import { api, GapItem, GapMode, GapPlace, propertyCoverUrl } from '@/lib/api';
 import { useAuth, ApiError } from '@/lib/auth-context';
 import { useGapStrings } from '@/lib/i18n/gap-strings';
 import { useLanguage } from '@/lib/i18n/language-context';
@@ -16,7 +15,7 @@ import { usePlanConsole } from '@/lib/plan-console';
 import { NO_SELLING } from '@/lib/store-rules';
 import { useToast } from '@/lib/toast';
 import { useFresh } from '@/lib/use-fresh';
-import { colors, spacing, typography } from '@/theme';
+import { colors, radius, spacing, typography } from '@/theme';
 
 const keyOf = (propertyId: string, g: GapItem) => `${propertyId}|${g.start}|${g.to}`;
 
@@ -98,6 +97,11 @@ export default function GapNightsScreen() {
   const rest = rows.filter((r) => !top.includes(r));
   const waiting = rows.filter((r) => r.g.status === 'ASK').length;
   const on = (places ?? []).filter((p) => p.mode !== 'OFF');
+  const count = (m: GapMode) => (places ?? []).filter((p) => p.mode === m).length;
+  const summary =
+    places?.length === 1
+      ? [s.modes[places[0].mode], places[0].percent ? (places[0].percent < 0 ? s.lower(-places[0].percent) : s.higher(places[0].percent)) : s.same].join(' · ')
+      : (['AUTO', 'ASK', 'OFF'] as GapMode[]).filter(count).map((m) => `${s.modes[m]}: ${count(m)}`).join(' · ');
   const autoOnly = on.length > 0 && on.every((p) => p.mode === 'AUTO');
   const card = ({ p, g, key }: (typeof rows)[number]) => (
     <GapNightCard
@@ -122,14 +126,6 @@ export default function GapNightsScreen() {
           headerShown: true,
           title: '',
           headerBackTitle: t.common.back,
-          headerRight:
-            allowed && places?.length
-              ? () => (
-                  <Pressable onPress={() => settings(propertyId)} hitSlop={10} style={styles.gear} accessibilityRole="button" accessibilityLabel={s.settings}>
-                    <Ionicons name="options-outline" size={22} color={colors.ink} />
-                  </Pressable>
-                )
-              : undefined,
         }}
       />
       <ScrollView
@@ -151,6 +147,19 @@ export default function GapNightsScreen() {
         ) : (
           <>
             <Text style={styles.intro}>{autoOnly ? s.introAuto : s.intro}</Text>
+            {on.length > 0 && (
+              <Pressable
+                onPress={() => settings(propertyId)}
+                style={({ pressed }) => [styles.setting, pressed && { backgroundColor: colors.surface2 }]}
+                accessibilityRole="button"
+              >
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.settingTitle}>{s.settings}</Text>
+                  <Text style={typography.bodyMuted}>{summary}</Text>
+                </View>
+                <Text style={styles.settingLink}>{s.change}</Text>
+              </Pressable>
+            )}
             {error && <ErrorBanner message={error} onRetry={places ? undefined : load} />}
             {!places ? (
               !error && (
@@ -160,9 +169,9 @@ export default function GapNightsScreen() {
                 </View>
               )
             ) : places.length === 0 ? (
-              <Card style={styles.block}>
+              <View style={styles.block}>
                 <EmptyState message={s.noWholePlace} icon="moon-outline" />
-              </Card>
+              </View>
             ) : on.length === 0 ? (
               <Card style={styles.block}>
                 <Text style={typography.h3}>{s.offTitle}</Text>
@@ -170,9 +179,9 @@ export default function GapNightsScreen() {
                 <Button label={s.turnOn} onPress={() => settings()} />
               </Card>
             ) : rows.length === 0 ? (
-              <Card style={styles.block}>
+              <View style={styles.block}>
                 <EmptyState message={s.none} icon="moon-outline" />
-              </Card>
+              </View>
             ) : (
               <>
                 {top.length > 0 && (
@@ -199,7 +208,9 @@ export default function GapNightsScreen() {
 const styles = StyleSheet.create({
   container: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
   intro: { ...typography.bodyMuted, marginTop: 4 },
-  gear: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  setting: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.lg, paddingVertical: 14, paddingHorizontal: spacing.lg, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
+  settingTitle: { fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.ink },
+  settingLink: { fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.primary },
   list: { marginTop: spacing.lg, gap: spacing.md },
   block: { marginTop: spacing.lg },
   heading: { fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.inkMuted },

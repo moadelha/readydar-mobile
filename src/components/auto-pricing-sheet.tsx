@@ -219,14 +219,14 @@ export function AutoPricingSheet({
                     <Pressable
                       onPress={() => {
                         onClose();
-                        router.push(`/host/gap-nights?propertyId=${target.propertyId}` as any);
+                        router.push(`/host/gap-settings?propertyId=${target.propertyId}` as any);
                       }}
                       style={[styles.switchRow, { paddingVertical: spacing.sm }]}
                       accessibilityRole="button"
                     >
                       <View style={{ flex: 1 }}>
                         <Text style={styles.switchText}>{gs.title}</Text>
-                        <Text style={typography.caption}>{gs.menuDesc}</Text>
+                        <Text style={typography.caption}>{gs.choices}</Text>
                       </View>
                       <Ionicons name="chevron-forward" size={18} color={colors.inkFaint} style={rtlFlip} />
                     </Pressable>
