@@ -2,7 +2,7 @@
   "expo": {
     "name": "ReadyDar",
     "slug": "darclean-mobile",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "darclean",
@@ -10,9 +10,7 @@
     "assetBundlePatterns": [
       "**/*"
     ],
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.1.0",
     "android": {
       "package": "com.darclean.mobile",
       "googleServicesFile": "./google-services.json",
@@ -27,7 +25,7 @@
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE"
       ],
-      "versionCode": 33
+      "versionCode": 36
     },
     "ios": {
       "supportsTablet": false,
@@ -38,7 +36,7 @@
         "NSPhotoLibraryUsageDescription": "ReadyDar lets you choose photos of your property, its door, and photos to send to guests.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "2"
+      "buildNumber": "3"
     },
     "plugins": [
       "expo-router",

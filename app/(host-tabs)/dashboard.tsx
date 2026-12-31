@@ -1146,7 +1146,18 @@ function HostDashboardScreen() {
                               <Ionicons name="eye-outline" size={14} color={colors.ink} />
                               <Text style={styles.viewButtonText}>{cs.view}</Text>
                             </Pressable>
-                          ) : state === 'sent' ? undefined : (
+                          ) : state === 'sent' ? (
+                            // Already in the booking chat: a small copy button, for the guest who says they never got it.
+                            <Pressable
+                              style={styles.shareButton}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel={t.dashboardHost.copyCheckInLink}
+                              onPress={() => handleCopyCheckInLink(c as PendingCheckIn)}
+                            >
+                              <Ionicons name={copiedId === c.id ? 'checkmark' : 'copy-outline'} size={15} color={colors.primary} />
+                            </Pressable>
+                          ) : (
                           <View style={styles.linkActions}>
                             <Pressable style={styles.linkButton} onPress={() => handleCopyCheckInLink(c as PendingCheckIn)}>
                               <Ionicons

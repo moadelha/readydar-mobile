@@ -247,12 +247,15 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
     metaColor,
     reason,
     action,
+    copy,
   }: {
     c: AllCheckIn;
     meta: string;
     metaColor?: string;
     reason?: { text: string; color: string };
     action?: { label: string; onPress: () => void };
+    /** Copy button: always there while the guest still has to fill the link in. */
+    copy?: boolean;
   }) {
     const name = guestNameOf(c, fallback);
     return (
@@ -284,8 +287,18 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
               </Text>
             ) : null}
           </View>
-          {!action ? <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} /> : null}
+          {!action && !copy ? <Ionicons name="chevron-forward" size={16} color={colors.inkFaint} style={rtlFlip} /> : null}
         </Pressable>
+        {copy ? (
+          <Pressable
+            onPress={() => copyLink(c)}
+            style={({ pressed }) => [styles.send, styles.rowCopy, pressed && { backgroundColor: colors.surface2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={`${t.guestsList.copyLink} · ${name}`}
+          >
+            <Ionicons name="copy-outline" size={18} color={colors.ink} />
+          </Pressable>
+        ) : null}
         {action ? (
           <Pressable
             onPress={action.onPress}
@@ -349,7 +362,9 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
                     c: c,
                     meta: [t.common.guestsCount(c.guestCount), c.property.name].join(' · '),
                     reason: deliveryLine(c),
-                    action: { label: s.send, onPress: () => sendWhatsApp(c) },
+                    // Without the guest's number WhatsApp can't open their chat: copying is the way.
+                    action: c.guestPhone ? { label: s.send, onPress: () => sendWhatsApp(c) } : undefined,
+                    copy: true,
                   }),
                 )}
               </>
@@ -369,6 +384,7 @@ export function CheckInLinksScreen({ asTab = false }: { asTab?: boolean }) {
                     renderRow({
                       c: c,
                       meta: `${c.property.name} · ${deliveryLine(c).text}`,
+                      copy: true,
                     }),
                   )}
                 </>
@@ -888,20 +904,14 @@ function LinkSheet({
               <>
                 {c.status !== 'EXPIRED' && new Date(c.expectedCheckOut).getTime() + 86_400_000 > Date.now() ? (
                   <>
-                    <Button label={s.sendWhatsApp} onPress={onWhatsApp} variant={needsHost(d) ? 'primary' : 'outline'} />
+                    {!c.guestPhone ? <Text style={typography.bodyMuted}>{s.noPhone}</Text> : null}
                     <View style={styles.linkBox}>
                       <Text style={styles.linkText} numberOfLines={1}>
                         {url.replace(/^https?:\/\//, '')}
                       </Text>
-                      <Pressable
-                        onPress={onCopy}
-                        style={styles.copyBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel={t.guestsList.copyLink}
-                      >
-                        <Text style={styles.copyText}>{s.copy}</Text>
-                      </Pressable>
                     </View>
+                    <Button label={t.guestsList.copyLink} onPress={onCopy} variant={!c.guestPhone && needsHost(d) ? 'primary' : 'outline'} />
+                    <Button label={s.sendWhatsApp} onPress={onWhatsApp} variant={c.guestPhone && needsHost(d) ? 'primary' : 'outline'} />
                     <SendLinkOnChannel reservationId={c.externalReservationId} message={shareMessage(c)} />
                   </>
                 ) : null}
@@ -1055,6 +1065,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.success,
   },
+  rowCopy: { borderColor: colors.lineStrong },
 
   search: {
     flexDirection: 'row',
@@ -1137,16 +1148,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.ink,
   },
-  copyBtn: {
-    minHeight: 36,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.white,
-  },
-  copyText: { fontSize: 13, fontWeight: '600', color: colors.ink },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   pill: {
