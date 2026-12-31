@@ -25,7 +25,7 @@
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE"
       ],
-      "versionCode": 36
+      "versionCode": 37
     },
     "ios": {
       "supportsTablet": false,
@@ -36,7 +36,7 @@
         "NSPhotoLibraryUsageDescription": "ReadyDar lets you choose photos of your property, its door, and photos to send to guests.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "3"
+      "buildNumber": "4"
     },
     "plugins": [
       "expo-router",
