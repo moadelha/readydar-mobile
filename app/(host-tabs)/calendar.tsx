@@ -61,6 +61,8 @@ import { Dict } from '@/lib/i18n/dictionary';
 import { rtlFlip } from '@/lib/rtl';
 import { checkInCopyMessage } from '@/lib/checkin-message';
 import { useBlockStrings } from '@/lib/i18n/block-strings';
+import { useDeskStrings } from '@/lib/i18n/desk-strings';
+import { bookingTotal, labelled } from '@/lib/booking-money';
 import { useExtendStrings } from '@/lib/i18n/extend-strings';
 import { ExtendPanel } from '@/components/extend-panel';
 import { canExtendStay, leavesOn } from '@/lib/extend-stay';
@@ -137,6 +139,7 @@ function CalendarScreen() {
   const router = useRouter();
   const toast = useToast();
   const bs = useBlockStrings();
+  const ds = useDeskStrings();
   const xs = useExtendStrings();
   /** The open booking's sheet shows "stay longer" instead of its buttons. */
   const [extending, setExtending] = useState(false);
@@ -1123,6 +1126,11 @@ function CalendarScreen() {
                         </Text>
                       )}
                       <Text style={typography.bodyMuted}>{staySpanLabel(selectedEvent, t, locale)}</Text>
+                      {bookingTotal(selectedEvent.price, lang) && (
+                        <Text style={typography.body}>
+                          {labelled(selectedEvent.price?.kind === 'payout' ? ds.bookingPayout : ds.bookingTotal, bookingTotal(selectedEvent.price, lang)!, lang)}
+                        </Text>
+                      )}
                       {(selectedEvent.extendedTo || selectedEvent.extensionOf) && (
                         <Text style={typography.body}>
                           {selectedEvent.extendedTo

@@ -8,11 +8,12 @@ import { Screen, ErrorBanner, SkeletonListItem } from '@/components/ui';
 import { setChosenProperty } from '@/lib/chosen-property';
 import { PropertySelect } from '@/components/PropertySelect';
 import { useAuth, ApiError } from '@/lib/auth-context';
-import { api, CalendarEvent, HousekeepingBoard, Property, resolveCheckInUrl } from '@/lib/api';
+import { api, BookingPrice, CalendarEvent, HousekeepingBoard, Property, resolveCheckInUrl } from '@/lib/api';
 import { useRedesignStrings } from '@/lib/i18n/redesign-strings';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useHostelStrings } from '@/lib/i18n/hostel-strings';
 import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
+import { bookingMoney, bookingTotal } from '@/lib/booking-money';
 import { useHostAccess } from '@/lib/access';
 import { usePlanConsole } from '@/lib/plan-console';
 import { QuickAction } from '@/components/desk-ui';
@@ -89,6 +90,8 @@ export default function DeskScreen() {
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const duesSeq = useRef(0);
+  /** Bookings made in another currency: their price in it, and whether the dues leave them out (no rate to MAD). */
+  const [foreign, setForeign] = useState<Map<string, { price: Pick<BookingPrice, 'mad' | 'original'>; noRate: boolean }>>(new Map());
   /** Set when the list on screen isn't fresh: the phone's saved copy, or a refresh that failed. */
   const [stale, setStale] = useState<{ at: number; why: 'saved' | 'offline' | 'failed' } | null>(null);
   const [query, setQuery] = useState('');
@@ -269,7 +272,9 @@ export default function DeskScreen() {
     api.frontDesk
       .balances(openStays.map(stayRef), session.accessToken)
       .then((rows) => {
-        if (seq === duesSeq.current) setDues(new Map(rows.map((r) => [(r.reservationId ?? r.checkInId) as string, r.due])));
+        if (seq !== duesSeq.current) return;
+        setDues(new Map(rows.map((r) => [(r.reservationId ?? r.checkInId) as string, r.due])));
+        setForeign(new Map(rows.flatMap((r) => (r.price ? [[(r.reservationId ?? r.checkInId) as string, { price: r.price, noRate: !!r.noRate }] as const] : []))));
       })
       .catch(() => seq === duesSeq.current && setDues(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -382,6 +387,12 @@ export default function DeskScreen() {
   }
 
   const money = (n: number) => formatMad(n, lang);
+  /** What a stay owes, in the booking's own currency first. Null: nothing. */
+  function owedText(e: CalendarEvent, due: number) {
+    const f = foreign.get(stayKey(e));
+    if (due > 0) return bookingMoney(due, f?.price, lang);
+    return f?.noRate ? bookingTotal(f.price, lang) : null;
+  }
 
   async function copyMessage(e: CalendarEvent) {
     if (!e.checkInToken) return;
@@ -412,14 +423,16 @@ export default function DeskScreen() {
     if (bed.kind === 'ready') chips.push({ tone: 'ok', label: room ? ds.roomReady : ds.bedReady });
     else if (bed.kind === 'making') chips.push({ tone: 'warn', label: bed.total > 1 ? ds.bedsMade(bed.made, bed.total) : ds.bedMaking });
     else if (bed.kind === 'none') chips.push({ tone: 'bad', label: ds.noBed });
-    if (due !== undefined) chips.push(due > 0 ? { tone: 'warn', label: ds.atDesk(money(due)) } : { tone: 'ok', label: ds.paidChip });
+    const owed = due !== undefined ? owedText(e, due) : null;
+    if (due !== undefined) chips.push(owed ? { tone: 'warn', label: ds.atDesk(owed) } : { tone: 'ok', label: ds.paidChip });
     if (e.checkInId) chips.push(e.checkInStatus === 'SUBMITTED' ? { tone: 'ok', label: ds.idFilled } : { tone: 'warn', label: ds.idMissing });
     return chips;
   }
 
   function departureChips(e: CalendarEvent, due: number | undefined) {
     const chips: { tone: Tone; label: string }[] = [];
-    if (due !== undefined) chips.push(due > 0 ? { tone: 'bad', label: ds.owes(money(due)) } : { tone: 'ok', label: ds.paidChip });
+    const owed = due !== undefined ? owedText(e, due) : null;
+    if (due !== undefined) chips.push(owed ? { tone: 'bad', label: ds.owes(owed) } : { tone: 'ok', label: ds.paidChip });
     if (e.extendedTo) chips.push({ tone: 'info', label: ds.staysUntil(formatDay(e.extendedTo, lang, { utc: true })) });
     else if (e.lateCheckOutRequested) {
       const at = clockMinutes(e.lateCheckOutTime);
@@ -438,7 +451,7 @@ export default function DeskScreen() {
     const detailsMissing = kind === 'arrival' && !!e.checkInId && e.checkInStatus !== 'SUBMITTED';
     // One main button on the screen: the next guest who is ready. The others are outlined.
     const filled = !!info.primary && (step.kind === 'checkIn' || step.kind === 'checkOut');
-    const showPay = canPay && step.kind !== 'pay' && info.due !== 0;
+    const showPay = canPay && step.kind !== 'pay' && (info.due !== 0 || !!foreign.get(stayKey(e))?.noRate);
     const label =
       step.kind === 'pickBed' ? ds.doPickBed : step.kind === 'pay' ? ds.doTake(money(step.amount)) : step.kind === 'checkIn' ? ds.doCheckIn : ds.doCheckOut;
     const meta = [sourceLine(e), roomsLine(e)].filter(Boolean).join(' · ');

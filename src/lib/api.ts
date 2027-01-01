@@ -1022,6 +1022,8 @@ export interface CalendarEvent {
   estMinutes?: number | null;
   /** GUEST_STAY only — per-night rate (real payout figure for a Hospitable-synced stay, otherwise the property's default). */
   nightlyRate?: string | number | null;
+  /** Channel bookings: what the channel sent for the whole booking. */
+  price?: BookingPrice | null;
   /** GUEST_STAY only — free-text note the host attached to a manual reservation/block. */
   note?: string | null;
   /** True for a night the host blocked on Airbnb/Booking.com themselves — not a real guest stay. Render distinctly from an actual reservation. */
@@ -1287,6 +1289,16 @@ export type PayoutMonth = PayoutHead &
     stays: PayoutStay[];
   };
 
+/** A channel booking's price, in its own currency and in MAD. */
+export interface BookingPrice {
+  /** 'payout': what the host receives; 'total': what the guest pays. */
+  kind: 'total' | 'payout';
+  /** null: no exchange rate. */
+  mad: number | null;
+  /** When the booking isn't in MAD. */
+  original: { amount: number; currency: string } | null;
+}
+
 /** GET /front-desk/balance — what a stay owes at the desk, in MAD. */
 export interface StayBalance {
   propertyId: string;
@@ -1297,7 +1309,7 @@ export interface StayBalance {
   fromChannel: boolean;
   extras?: { id: string; name: string; date: string; people: number; unitPrice: number; amount: number; left?: number }[];
   /** A channel booking: who collects its money ('ota' = paid online). */
-  payment: { status: 'ota' | 'property' | 'unknown'; deposit: number | null } | null;
+  payment: { status: 'ota' | 'property' | 'unknown'; deposit: number | null; amount?: number | null; original?: BookingPrice['original'] } | null;
   entries: { id: string; direction: 'IN' | 'OUT'; method: CashMethod; amount: number; createdAt: string; createdByName: string; canCancel?: boolean }[];
 }
 
@@ -1770,7 +1782,7 @@ export const api = {
       request<{ checkedInAt: string | null; checkedOutAt: string | null }>('/front-desk/status', { method: 'POST', body, token }),
     /** What each stay still owes at the desk (`due`), for today's lists. */
     balances: (stays: StayRef[], token: string) =>
-      request<{ reservationId: string | null; checkInId: string | null; owed: number; due: number; depositExpected: boolean }[]>('/front-desk/balances', {
+      request<{ reservationId: string | null; checkInId: string | null; owed: number; due: number; depositExpected: boolean; price?: Pick<BookingPrice, 'mad' | 'original'> | null; noRate?: boolean }[]>('/front-desk/balances', {
         method: 'POST',
         body: { stays },
         token,

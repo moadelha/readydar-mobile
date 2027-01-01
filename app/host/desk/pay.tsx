@@ -10,6 +10,7 @@ import { useAuth, ApiError } from '@/lib/auth-context';
 import { api, CashMethod, StayBalance, StayRef } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n/language-context';
 import { useDeskStrings, formatMad } from '@/lib/i18n/desk-strings';
+import { bookingMoney, bookingRate, bookingTotal, labelled, ownMoney } from '@/lib/booking-money';
 import { useLargeTitle } from '@/lib/large-title';
 import { useToast } from '@/lib/toast';
 import { useHostAccess } from '@/lib/access';
@@ -97,6 +98,11 @@ export default function PayScreen() {
   }
 
   const locale = dateLocale(lang);
+  // Booked in euros, pounds…: that currency first, the dirhams beside it. Payments are recorded in MAD.
+  const price = balance?.payment?.original ? { mad: balance.payment.amount ?? null, original: balance.payment.original } : null;
+  const rate = bookingRate(price, lang);
+  // To collect here, in a currency with no rate: what's left to pay isn't known in MAD.
+  const noRate = !!price && !rate && balance?.payment?.status === 'property' && balance.paid <= 0;
   const online = balance?.payment?.status === 'ota';
 
   return (
@@ -115,18 +121,34 @@ export default function PayScreen() {
         ) : (
           <>
             <View style={styles.card}>
-              <AmountLine label={s.total} value={formatMad(balance.owed, lang)} />
+              <AmountLine label={s.total} value={(noRate && bookingTotal(price, lang)) || bookingMoney(balance.owed, price, lang)} />
               {(balance.extras ?? []).map((x) => (
                 <AmountLine key={x.id} label={`  ${s.extrasLine(x.name, x.people)}`} value={formatMad(x.amount, lang)} />
               ))}
               <AmountLine label={s.paid} value={formatMad(balance.paid, lang)} />
               <View style={styles.rule} />
-              <AmountLine label={s.leftToPay} value={formatMad(balance.due, lang)} strong />
+              <AmountLine
+                label={s.leftToPay}
+                value={(noRate && bookingTotal(price, lang)) || ownMoney(balance.due, price, lang) || formatMad(balance.due, lang)}
+                note={ownMoney(balance.due, price, lang) ? `≈ ${formatMad(balance.due, lang)}` : null}
+                strong
+              />
             </View>
+
+            {price && !noRate ? (
+              <Text style={[typography.caption, { marginTop: spacing.sm }]}>
+                {[
+                  balance.payment?.status !== 'property' || !rate || balance.payment.deposit ? `${labelled(s.bookingTotal, bookingTotal(price, lang)!, lang)}.` : null,
+                  rate ? s.referenceRate(rate) : null,
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              </Text>
+            ) : null}
 
             {online ? (
               <Text style={[typography.bodyMuted, { marginTop: spacing.md }]}>{s.paidOnline}</Text>
-            ) : balance.due <= 0 ? (
+            ) : balance.due <= 0 && !noRate ? (
               <Text style={[typography.bodyMuted, { marginTop: spacing.md }]}>{s.nothingDue}</Text>
             ) : null}
 

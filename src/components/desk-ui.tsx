@@ -114,11 +114,14 @@ export function QuickAction({ icon, label, onPress }: { icon: keyof typeof Ionic
 }
 
 /** A label + value line in a summary card ("Cash in   1 200 MAD"). */
-export function AmountLine({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+export function AmountLine({ label, value, strong, note }: { label: string; value: string; strong?: boolean; /** Small, under the amount. */ note?: string | null }) {
   return (
     <View style={styles.amountLine}>
       <Text style={[styles.amountLabel, strong && { color: colors.ink, fontWeight: '600' }]}>{label}</Text>
-      <Text style={[styles.amountValue, strong && styles.amountStrong]}>{value}</Text>
+      <View style={styles.amountSide}>
+        <Text style={[styles.amountValue, strong && styles.amountStrong]}>{value}</Text>
+        {note ? <Text style={styles.amountLabel}>{note}</Text> : null}
+      </View>
     </View>
   );
 }
@@ -165,6 +168,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   quickText: { fontSize: 12, lineHeight: 16, fontWeight: '600', color: colors.ink, textAlign: 'center' },
+  amountSide: { alignItems: 'flex-end', flexShrink: 1 },
   amountLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingVertical: 6, gap: spacing.md },
   amountLabel: { fontSize: 14, color: colors.inkMuted, flexShrink: 1 },
   amountValue: { fontSize: 15, fontWeight: '500', color: colors.ink, fontVariant: ['tabular-nums'] },

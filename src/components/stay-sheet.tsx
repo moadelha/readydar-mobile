@@ -18,6 +18,7 @@ import { usePlannerStrings } from '@/lib/i18n/planner-strings';
 import { useBlockStrings } from '@/lib/i18n/block-strings';
 import { useHostAccess } from '@/lib/access';
 import { checkInCopyMessage } from '@/lib/checkin-message';
+import { bookingTotal } from '@/lib/booking-money';
 import { eventAccentColor, dateLocale, todayIso } from '@/lib/calendar-visuals';
 import { guestNameOf, stayRef, unitLabel } from '@/lib/hostel';
 import { cancelBooking, canCancelBooking, confirmCancelBooking } from '@/lib/cancel-booking';
@@ -76,6 +77,7 @@ export function StaySheet({
   const source = e.walkIn ? hs.walkIn : e.source === 'MANUAL' ? hs.offline : e.channelName || (e.source ? t.sourceLabel[e.source as keyof typeof t.sourceLabel] : null);
   const detailsMissing = !!e.checkInId && e.checkInStatus !== 'SUBMITTED';
   const name = guestNameOf(e);
+  const price = bookingTotal(e.price, lang);
 
   async function setStatus(action: 'CHECK_IN' | 'CHECK_OUT' | 'UNDO_CHECK_IN' | 'UNDO_CHECK_OUT') {
     if (!session) return;
@@ -159,7 +161,8 @@ export function StaySheet({
           <View style={styles.card}>
             <Line label={st.where} value={[e.roomTypeName, units].filter(Boolean).join(' · ') || '—'} />
             <Line label={st.arrival} value={day(e.date)} />
-            <Line label={st.departure} value={`${day(e.endDate)} · ${t.calendarHost.nightsCount(nights)}`} last />
+            <Line label={st.departure} value={`${day(e.endDate)} · ${t.calendarHost.nightsCount(nights)}`} last={!price} />
+            {price ? <Line label={e.price?.kind === 'payout' ? ds.bookingPayout : ds.bookingTotal} value={price} last /> : null}
           </View>
           {e.extendedTo || e.extensionOf ? (
             <Text style={typography.bodyMuted}>{e.extendedTo ? xs.staysOn(day(e.extendedTo)) : xs.extraNights}</Text>

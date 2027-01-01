@@ -51,7 +51,8 @@ export function collapseRoomGroups(events: CalendarEvent[]): CalendarEvent[] {
     const rows = e.groupKey ? groups.get(e.groupKey) : undefined;
     if (!rows || rows.length < 2) return e;
     const guests = e.checkInId ? e.guestCount : rows.reduce((n, r) => n + (r.guestCount ?? 0), 0) || e.guestCount;
-    return { ...e, guestCount: guests, roomUnits: rows.flatMap((r) => r.roomUnits ?? []), groupSize: rows.length, unplacedUnits: rows.filter((r) => !r.roomUnits?.length).length };
+    // The booking's price is on one of its rows only.
+    return { ...e, price: rows.find((r) => r.price)?.price ?? null, guestCount: guests, roomUnits: rows.flatMap((r) => r.roomUnits ?? []), groupSize: rows.length, unplacedUnits: rows.filter((r) => !r.roomUnits?.length).length };
   });
 }
 
